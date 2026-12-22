@@ -24,19 +24,14 @@ class BookmarkManager(
     var bookmarks by mutableStateOf<ImmutableList<Bookmark>>(persistentListOf())
         private set
 
-    var isCurrentPageBookmarked by mutableStateOf(false)
-        private set
-
     fun refresh() {
         bookmarks = repository.getBookmarks().toImmutableList()
     }
 
-    fun updateBookmarkStatus(url: String?) {
-        isCurrentPageBookmarked = url?.let { repository.isBookmarked(it) } ?: false
-    }
+    fun isBookmarked(url: String): Boolean = bookmarks.any { it.url == url }
 
     fun toggle(url: String, title: String, view: View?, density: Density?) {
-        if (isCurrentPageBookmarked) {
+        if (repository.isBookmarked(url)) {
             repository.removeBookmark(url)
         } else {
             val previewPath = if (view != null && density != null) {
@@ -56,13 +51,11 @@ class BookmarkManager(
             )
         }
         refresh()
-        updateBookmarkStatus(url)
     }
 
-    fun remove(url: String, currentUrl: String?) {
+    fun remove(url: String) {
         repository.removeBookmark(url)
         refresh()
-        updateBookmarkStatus(currentUrl)
     }
 
     fun showScreen() {

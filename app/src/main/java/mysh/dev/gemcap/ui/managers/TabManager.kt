@@ -98,7 +98,11 @@ class TabManager(
     }
 
     fun openInNewTab(url: String): TabState {
-        val newTab = TabState(initialUrl = url)
+        val newTab = TabState(initialUrl = url).apply {
+            addToHistory(url)
+            title = pageTitleFromUrl(url)
+            capsuleIdentity = CapsuleIdentityGenerator.fromUrl(url)
+        }
         tabs.add(newTab)
         onTabChanged()
         return newTab

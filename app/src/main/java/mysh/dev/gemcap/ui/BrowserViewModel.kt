@@ -141,10 +141,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val tabManager = TabManager(
         getHomePage = { settingsManager.getHomePage() },
-        onTabChanged = {
-            bookmarkManager.updateBookmarkStatus(activeTab?.url)
-            schedulePersistTabSession()
-        }
+        onTabChanged = ::schedulePersistTabSession
     )
 
     private val searchManager = SearchManager()
@@ -199,7 +196,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val certificateState: CertificateState get() = certificateManager.certificateState
     val bookmarks: ImmutableList<Bookmark> get() = bookmarkManager.bookmarks
     val history: ImmutableList<HistoryEntry> get() = historyManager.history
-    val isCurrentPageBookmarked: Boolean get() = bookmarkManager.isCurrentPageBookmarked
+    val isCurrentPageBookmarked: Boolean
+        get() = activeTab?.url?.let(bookmarkManager::isBookmarked) ?: false
     val consoleEntries get() = consoleManager.entries
     val consoleErrorCount get() = consoleManager.errorCount
 
@@ -330,6 +328,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeTab(tabId: String) {
+        val closingActiveTab = activeTabId == tabId
+        val replacesLastTab = closingActiveTab && tabManager.tabs.size == 1
         loadingJobs[tabId]?.cancel()
         loadingJobs.remove(tabId)
         cancelEmbeddedMediaJobsForTab(tabId)
@@ -338,12 +338,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         tabManager.tabs.find { it.id == tabId }?.let { cleanupTempMediaFiles(it) }
         tabManager.closeTab(tabId)
+        if (replacesLastTab) {
+            loadPage(addToHistory = true)
+        } else if (closingActiveTab) {
+            loadActiveTabIfNeeded()
+        }
     }
 
     fun selectTab(tabId: String) {
         tabManager.selectTab(tabId)
-        bookmarkManager.updateBookmarkStatus(activeTab?.url)
-        // Lazy-load tabs that haven't been loaded yet (e.g., restored from session)
+        loadActiveTabIfNeeded()
+    }
+
+    private fun loadActiveTabIfNeeded() {
+        // Restored background tabs load the first time they become active.
         val tab = activeTab ?: return
         if (!tab.isLoading && tab.content.isEmpty() && tab.error == null && tab.rawBody == null) {
             loadPage(addToHistory = false)
@@ -709,7 +717,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (addToHistory) {
             historyManager.record(finalUrl, tab.title)
         }
-        bookmarkManager.updateBookmarkStatus(finalUrl)
     }
 
     private fun handleImageResponse(
@@ -1065,7 +1072,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         bookmarkManager.toggle(currentTab.url, currentTab.title, view, density)
     }
 
-    fun removeBookmark(url: String) = bookmarkManager.remove(url, activeTab?.url)
+    fun removeBookmark(url: String) = bookmarkManager.remove(url)
     fun navigateToBookmark(bookmark: Bookmark) {
         activeTab?.updateUrl(bookmark.url)
         loadPage(addToHistory = true)
@@ -1239,7 +1246,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // Link context
     fun openLinkInNewTab(url: String) {
         tabManager.openInNewTab(resolveUrl(url))
-        loadPage(addToHistory = true)
     }
 
     fun copyLinkToClipboard(url: String) {
