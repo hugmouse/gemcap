@@ -49,6 +49,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -87,6 +88,7 @@ import mysh.dev.gemcap.domain.GeminiError
 import mysh.dev.gemcap.ui.callbacks.BrowserCallbacks
 import mysh.dev.gemcap.ui.callbacks.BrowserCallbacksImpl
 import mysh.dev.gemcap.ui.console.ConsolePanel
+import mysh.dev.gemcap.ui.components.CertificateWarningPage
 import mysh.dev.gemcap.ui.components.ControlBar
 import mysh.dev.gemcap.ui.components.DialogOrchestrator
 import mysh.dev.gemcap.ui.components.TopTabStrip
@@ -188,7 +190,8 @@ fun BrowserScreen(
                 tabId = tab?.id,
                 navigationGeneration = viewModel.addressNavigationGeneration,
                 url = tab?.url ?: "",
-                hasSecureConnection = viewModel.certificateState.currentServerCertInfo != null,
+                hasSecureConnection = tab?.currentServerCertInfo?.isTrusted == true,
+                hasCertificateException = tab?.currentServerCertInfo?.isTrusted == false,
                 autocomplete = viewModel.autocompleteState
             )
         }
@@ -504,11 +507,23 @@ private fun BrowserContent(
             }
 
             activeTab.error != null -> {
-                ErrorDisplay(
-                    error = activeTab.error!!,
-                    onRetry = { callbacks.onRefresh() },
-                    modifier = Modifier.align(Alignment.Center)
-                )
+                val error = activeTab.error!!
+                val warning = error.certificateInterstitial
+                if (warning != null) {
+                    key(activeTab.id) {
+                        CertificateWarningPage(
+                            interstitial = warning,
+                            onProceed = { callbacks.onProceedCertificateWarning(activeTab.id, warning) },
+                            onLeave = { callbacks.onLeaveCertificateWarning(activeTab.id, warning) }
+                        )
+                    }
+                } else {
+                    ErrorDisplay(
+                        error = error,
+                        onRetry = { callbacks.onRefresh() },
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
             }
 
             else -> {
@@ -624,7 +639,7 @@ private fun GeminiContentList(
     }
 
     val selectedResultItemIndex = searchState.results.getOrNull(searchState.currentResultIndex)
-    LaunchedEffect(listState, selectedResultItemIndex, content.size) {
+    LaunchedEffect(listState, selectedResultItemIndex, searchState.selectionRequestId, content.size) {
         if (selectedResultItemIndex != null && selectedResultItemIndex in content.indices) {
             listState.animateScrollToItem(selectedResultItemIndex)
         }

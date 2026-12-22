@@ -85,6 +85,7 @@ fun ControlBar(
                     onUrlChange = { callbacks.onUrlChange(it) },
                     onGo = { url -> callbacks.onGo(url) },
                     hasSecureConnection = addressBarState.hasSecureConnection,
+                    hasCertificateException = addressBarState.hasCertificateException,
                     onConnectionInfoClick = { callbacks.onConnectionInfoClick() },
                     suggestions = addressBarState.autocomplete.suggestions,
                     showSuggestions = addressBarState.autocomplete.showSuggestions,

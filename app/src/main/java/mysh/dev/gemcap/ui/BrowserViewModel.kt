@@ -35,9 +35,6 @@ import mysh.dev.gemcap.ui.managers.LogcatReader
 import mysh.dev.gemcap.data.ClientCertRepository
 import mysh.dev.gemcap.media.GemcapPlayerManager
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import mysh.dev.gemcap.data.FontSize
 import mysh.dev.gemcap.data.IdentityImportStoreResult
 import mysh.dev.gemcap.data.ImportResult
@@ -59,8 +56,7 @@ import mysh.dev.gemcap.domain.HistoryEntry
 import mysh.dev.gemcap.domain.IdentityUsage
 import mysh.dev.gemcap.domain.ServerCertInfo
 import mysh.dev.gemcap.domain.StableByteArray
-import mysh.dev.gemcap.domain.TofuDomainMismatchState
-import mysh.dev.gemcap.domain.TofuWarningState
+import mysh.dev.gemcap.domain.ServerCertificateInterstitial
 import mysh.dev.gemcap.network.BackoffManager
 import mysh.dev.gemcap.network.DEFAULT_MAX_RESPONSE_BODY_BYTES
 import mysh.dev.gemcap.network.CertificateGenerator
@@ -164,7 +160,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     )
 
     private val dialogManager = DialogManager(
-        client = client,
         backoffManager = backoffManager,
         scope = viewModelScope,
         onBackoffExpired = { loadPage(addToHistory = false, forceReload = true, resetAddressDraft = false) }
@@ -178,7 +173,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         updateDialogState = { dialogManager.updateState(it) },
         getPanelState = { panelState },
         updatePanelState = { panelState = it },
-        onError = { error -> activeTab?.error = error },
+        onError = { error ->
+            activeTab?.let { tab ->
+                dismissSearchForPageReplacement(tab)
+                tab.error = error
+            }
+        },
         onCertificateSelected = { url ->
             activeTab?.updateUrl(url)
             loadPage(addToHistory = true)
@@ -225,18 +225,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val isSensitive: Boolean
         ) : FetchResult()
 
-        data class TofuWarning(val state: TofuWarningState) : FetchResult()
-        data class TofuDomainMismatch(
-            val host: String,
-            val certDomains: List<String>,
-            val pendingUrl: String
-        ) : FetchResult()
-
-        data class TofuExpired(val host: String, val expiredAt: Long, val pendingUrl: String) :
-            FetchResult()
-
-        data class TofuNotYetValid(val host: String, val notBefore: Long, val pendingUrl: String) :
-            FetchResult()
+        data class CertificateWarning(val interstitial: ServerCertificateInterstitial) : FetchResult()
 
         data class CertificateRequired(val statusCode: Int, val meta: String, val url: String) :
             FetchResult()
@@ -324,7 +313,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // Search delegation
     fun toggleSearch() = searchManager.toggleSearch()
-    fun search(query: String) = searchManager.search(query, activeTab?.content)
+    fun search(query: String) = searchManager.search(
+        query, activeTab?.let { if (it.error == null) it.content else emptyList() }
+    )
+
+    private fun dismissSearchForPageReplacement(tab: TabState) {
+        // Find belongs to the displayed page in the active tab. A user can reopen
+        // Find on the old page while a request is pending, including a reload.
+        if (tab.id == activeTabId) searchManager.dismissSearch()
+    }
     fun goToNextResult() = searchManager.goToNextResult()
     fun goToPreviousResult() = searchManager.goToPreviousResult()
 
@@ -407,23 +404,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         dialogManager.dismissInputPrompt()
     }
 
-    // TOFU handling
-    fun acceptTofuWarning() {
-        if (dialogManager.acceptTofuWarning()) {
+    // An approval belongs to the currently visible warning in its original tab.
+    private fun currentWarningTab(tabId: String, interstitial: ServerCertificateInterstitial): TabState? =
+        activeTab?.takeIf {
+            it.id == tabId && !it.isLoading &&
+                it.url == interstitial.pendingUrl && it.displayedUrl == interstitial.pendingUrl &&
+                it.error?.certificateInterstitial === interstitial
+        }
+
+    fun proceedCertificateWarning(tabId: String, interstitial: ServerCertificateInterstitial) {
+        currentWarningTab(tabId, interstitial) ?: return
+        client.allowCertificateException(interstitial.warning)
+        loadPage(addToHistory = false, forceReload = true)
+    }
+
+    fun leaveCertificateWarning(tabId: String, interstitial: ServerCertificateInterstitial) {
+        val tab = currentWarningTab(tabId, interstitial) ?: return
+        if (tab.canGoBack()) goBack() else {
+            tab.updateUrl(HOME_URL)
             loadPage(addToHistory = true)
         }
     }
-
-    fun rejectTofuWarning() = dialogManager.rejectTofuWarning()
-
-    // Domain mismatch handling
-    fun acceptDomainMismatch() {
-        if (dialogManager.acceptDomainMismatch() != null) {
-            loadPage(addToHistory = true)
-        }
-    }
-
-    fun rejectDomainMismatch() = dialogManager.rejectDomainMismatch()
 
     // Download handling
     fun confirmDownload() {
@@ -527,51 +528,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         )
                     }
 
-                    is GeminiFetchResult.TofuWarning -> {
-                        RedirectLoopResult.Complete(
-                            FetchResult.TofuWarning(
-                                TofuWarningState(
-                                    host = fetchResult.host,
-                                    port = fetchResult.port,
-                                    oldFingerprint = fetchResult.oldFingerprint,
-                                    newFingerprint = fetchResult.newFingerprint,
-                                    newExpiry = fetchResult.newExpiry,
-                                    isCATrusted = fetchResult.isCATrusted,
-                                    pendingUrl = fetchResult.pendingUrl
-                                )
-                            )
-                        )
-                    }
-
-                    is GeminiFetchResult.TofuDomainMismatch -> {
-                        RedirectLoopResult.Complete(
-                            FetchResult.TofuDomainMismatch(
-                                host = fetchResult.host,
-                                certDomains = fetchResult.certDomains,
-                                pendingUrl = fetchResult.pendingUrl
-                            )
-                        )
-                    }
-
-                    is GeminiFetchResult.TofuExpired -> {
-                        RedirectLoopResult.Complete(
-                            FetchResult.TofuExpired(
-                                host = fetchResult.host,
-                                expiredAt = fetchResult.expiredAt,
-                                pendingUrl = fetchResult.pendingUrl
-                            )
-                        )
-                    }
-
-                    is GeminiFetchResult.TofuNotYetValid -> {
-                        RedirectLoopResult.Complete(
-                            FetchResult.TofuNotYetValid(
-                                host = fetchResult.host,
-                                notBefore = fetchResult.notBefore,
-                                pendingUrl = fetchResult.pendingUrl
-                            )
-                        )
-                    }
+                    is GeminiFetchResult.CertificateWarning ->
+                        RedirectLoopResult.Complete(FetchResult.CertificateWarning(fetchResult.interstitial))
 
                     is GeminiFetchResult.CertificateRequired -> {
                         RedirectLoopResult.Complete(
@@ -691,9 +649,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         targetUrl: String,
         addToHistory: Boolean
     ) {
+        dismissSearchForPageReplacement(tab)
         val response = result.response
         val finalUrl = result.finalUrl
-        certificateManager.updateServerCertInfo(result.serverCertInfo)
 
         if (finalUrl != targetUrl) {
             tab.updateUrl(finalUrl)
@@ -722,8 +680,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             else -> handleDownloadResponse(response, tab, finalUrl, mimeType)
         }
 
-        tab.updateDisplayedUrl(finalUrl)
-        tab.cachePage(finalUrl, tab.content, tab.rawBody, tab.title, tab.capsuleIdentity)
+        tab.updateDisplayedUrl(finalUrl, result.serverCertInfo)
+        tab.cachePage(
+            finalUrl, tab.content, tab.rawBody, tab.title, tab.capsuleIdentity, result.serverCertInfo
+        )
         if (!addToHistory && finalUrl != targetUrl) {
             // Reloads retain the requested URL in the history window.
             tab.rememberPageTitle(targetUrl, tab.title)
@@ -799,37 +759,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tab.title = fileName
     }
 
-    private fun handleTofuDomainMismatch(result: FetchResult.TofuDomainMismatch) {
-        dialogManager.showDomainMismatch(
-            TofuDomainMismatchState(
-                host = result.host,
-                certDomains = result.certDomains,
-                pendingUrl = result.pendingUrl
-            )
-        )
-    }
-
-    private fun handleTofuExpired(result: FetchResult.TofuExpired, tab: TabState) {
-        val expiredDate = formatTimestamp(result.expiredAt)
-        tab.error = GeminiError(
-            statusCode = 0,
-            message = "Server certificate expired on $expiredDate",
-            isTemporary = false,
-            canRetry = true
-        )
-    }
-
-    private fun handleTofuNotYetValid(result: FetchResult.TofuNotYetValid, tab: TabState) {
-        val validFrom = formatTimestamp(result.notBefore)
-        tab.error = GeminiError(
-            statusCode = 0,
-            message = "Server certificate is not yet valid (valid from $validFrom)",
-            isTemporary = false,
-            canRetry = true
-        )
-    }
-
     private fun handleLoadError(tab: TabState, targetUrl: String, error: GeminiError) {
+        dismissSearchForPageReplacement(tab)
         // The visible error belongs to the navigation target, not the last successful page.
         // Keep previous successful pages in the cache for Back/Forward.
         tab.title = tab.getPageTitle(targetUrl) ?: pageTitleFromUrl(targetUrl)
@@ -873,7 +804,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
 
-            if (targetUrl != currentTab.displayedUrl) searchManager.dismissSearch()
+            if (targetUrl != currentTab.displayedUrl) dismissSearchForPageReplacement(currentTab)
 
             if (addToHistory) {
                 currentTab.addToHistory(targetUrl)
@@ -887,6 +818,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                gemtext page included with the app
              */
             if (isLocalPage) {
+                currentTab.clearServerCertInfo()
                 try {
                     if (forceReload) {
                         currentTab.isLoading = true
@@ -894,6 +826,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         yield()
                     }
                     val localContent = loadLocalPage(targetUrl)
+                    dismissSearchForPageReplacement(currentTab)
                     currentTab.capsuleIdentity = CapsuleIdentityGenerator.fromUrl(targetUrl)
                     if (localContent != null) {
                         currentTab.rawBody = localContent
@@ -916,12 +849,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         )
                         schedulePersistTabSession()
                     } else {
-                        currentTab.error = GeminiError(
+                        handleLoadError(currentTab, targetUrl, GeminiError(
                             statusCode = 0,
                             message = "Local page not found (how?): $targetUrl",
                             isTemporary = false,
                             canRetry = false
-                        )
+                        ))
                     }
                     return@launch
                 } finally {
@@ -936,6 +869,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val cached = currentTab.getCachedPage(targetUrl)
                 if (cached != null) {
                     try {
+                        dismissSearchForPageReplacement(currentTab)
                         currentTab.applyCachedPage(targetUrl, cached)
                     } finally {
                         if (loadingJobs[tabId] == coroutineContext[Job]) {
@@ -947,6 +881,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
 
+            currentTab.clearServerCertInfo()
             currentTab.isLoading = true
             currentTab.error = null
 
@@ -973,11 +908,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         )
                     }
 
-                    is FetchResult.TofuWarning -> dialogManager.showTofuWarning(result.state)
-                    is FetchResult.TofuDomainMismatch -> handleTofuDomainMismatch(result)
-
-                    is FetchResult.TofuExpired -> handleTofuExpired(result, currentTab)
-                    is FetchResult.TofuNotYetValid -> handleTofuNotYetValid(result, currentTab)
+                    is FetchResult.CertificateWarning -> {
+                        val warning = result.interstitial
+                        val pendingUrl = warning.pendingUrl
+                        if (currentTab.url != pendingUrl) {
+                            if (addToHistory) currentTab.addToHistory(pendingUrl) else currentTab.updateUrl(pendingUrl)
+                        }
+                        handleLoadError(currentTab, pendingUrl, GeminiError(
+                            statusCode = 0,
+                            message = "Certificate warning",
+                            isTemporary = false,
+                            canRetry = true,
+                            certificateInterstitial = warning
+                        ))
+                    }
                     is FetchResult.CertificateRequired -> certificateManager.showCertificateRequired(
                         result.statusCode, result.meta, result.url
                     )
@@ -1049,12 +993,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             currentTab.updateUrl(resolvedUrl)
             loadPage(addToHistory = true)
         } catch (e: Exception) {
-            activeTab?.error = GeminiError(
-                statusCode = 0,
-                message = "Invalid Link: $linkUrl. Exception: $e",
-                isTemporary = false,
-                canRetry = false
-            )
+            activeTab?.let { tab ->
+                dismissSearchForPageReplacement(tab)
+                tab.error = GeminiError(
+                    statusCode = 0,
+                    message = "Invalid Link: $linkUrl. Exception: $e",
+                    isTemporary = false,
+                    canRetry = false
+                )
+            }
         }
     }
 
@@ -1195,12 +1142,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissCertificateDetails() = certificateManager.dismissDetails()
 
-    fun showTofuCertificateDetails() {
-        val warning = dialogManager.getTofuWarning() ?: return
-        certificateManager.showTofuDetails(warning.host, warning.newFingerprint, warning.newExpiry)
-    }
-
-    fun showConnectionInfo() = certificateManager.showConnectionInfo()
+    fun showConnectionInfo() = certificateManager.showConnectionInfo(activeTab?.currentServerCertInfo)
 
     // Identity Import/Export
     fun showIdentityImportDialog() {
@@ -1836,22 +1778,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private fun formatEmbeddedMediaFetchError(result: GeminiFetchResult): String {
         val app = getApplication<Application>()
         return when (result) {
-            is GeminiFetchResult.TofuDomainMismatch -> {
-                val domains = result.certDomains.joinToString(", ")
-                    .ifBlank { app.getString(R.string.embedded_media_error_tofu_domain_mismatch_unknown) }
-                app.getString(R.string.embedded_media_error_tofu_domain_mismatch, result.host, domains)
-            }
-
-            is GeminiFetchResult.TofuWarning ->
-                app.getString(R.string.embedded_media_error_tofu_warning, result.host)
-
-            is GeminiFetchResult.TofuExpired -> {
-                app.getString(R.string.embedded_media_error_tofu_expired, formatTimestamp(result.expiredAt))
-            }
-
-            is GeminiFetchResult.TofuNotYetValid -> {
-                app.getString(R.string.embedded_media_error_tofu_not_yet_valid, formatTimestamp(result.notBefore))
-            }
+            is GeminiFetchResult.CertificateWarning ->
+                "Certificate warning for ${result.interstitial.warning.origin}"
 
             is GeminiFetchResult.CertificateRequired -> {
                 if (result.meta.isNotBlank()) {
@@ -1872,8 +1800,4 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // TODO: finally add utils.kt or something
-    private fun formatTimestamp(millis: Long): String {
-        return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
-    }
 }

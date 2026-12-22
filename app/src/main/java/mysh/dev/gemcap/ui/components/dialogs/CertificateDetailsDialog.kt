@@ -35,6 +35,10 @@ fun CertificateDetailsDialog(
         },
         text = {
             Column {
+                if (state.hasCertificateException) {
+                    Text("Certificate exception active for this session", color = MaterialTheme.colorScheme.error)
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
                 DetailRow(label = "Common Name", value = state.commonName)
                 Spacer(modifier = Modifier.height(12.dp))
 

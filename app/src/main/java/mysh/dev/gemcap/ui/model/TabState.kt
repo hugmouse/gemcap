@@ -14,6 +14,7 @@ import mysh.dev.gemcap.domain.GeminiContent
 import mysh.dev.gemcap.domain.GeminiConstants.GEMTEXT_URL
 import mysh.dev.gemcap.domain.GeminiConstants.HOME_URL
 import mysh.dev.gemcap.domain.GeminiError
+import mysh.dev.gemcap.domain.ServerCertInfo
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -25,7 +26,8 @@ data class PageCache(
     val content: ImmutableList<GeminiContent>,
     val rawBody: String?,
     val title: String,
-    val capsuleIdentity: CapsuleIdentity?
+    val capsuleIdentity: CapsuleIdentity?,
+    val serverCertInfo: ServerCertInfo? = null
 )
 
 data class ScrollPosition(
@@ -65,6 +67,18 @@ class TabState(
     var rawBody by mutableStateOf<String?>(null)
     var capsuleIdentity by mutableStateOf<CapsuleIdentity?>(null)
 
+    private var pageServerCertInfo by mutableStateOf<ServerCertInfo?>(null)
+
+    // The certificate describes the received page, including its cached representation.
+    val currentServerCertInfo: ServerCertInfo?
+        get() = pageServerCertInfo.takeIf {
+            !isLoading && error == null && url == displayedUrl
+        }
+
+    fun clearServerCertInfo() {
+        pageServerCertInfo = null
+    }
+
     // Screenshot preview for tab switcher
     var previewBitmap by mutableStateOf<ImageBitmap?>(null)
 
@@ -101,9 +115,12 @@ class TabState(
         pageContent: ImmutableList<GeminiContent>,
         pageRawBody: String?,
         pageTitle: String,
-        pageCapsuleIdentity: CapsuleIdentity?
+        pageCapsuleIdentity: CapsuleIdentity?,
+        serverCertInfo: ServerCertInfo? = null
     ) {
-        pageCache[pageUrl] = PageCache(pageContent, pageRawBody, pageTitle, pageCapsuleIdentity)
+        pageCache[pageUrl] = PageCache(
+            pageContent, pageRawBody, pageTitle, pageCapsuleIdentity, serverCertInfo
+        )
         rememberPageTitle(pageUrl, pageTitle)
     }
 
@@ -116,7 +133,7 @@ class TabState(
         title = cached.title
         capsuleIdentity = cached.capsuleIdentity
         error = null
-        displayedUrl = pageUrl
+        updateDisplayedUrl(pageUrl, cached.serverCertInfo)
     }
 
     fun getScrollPosition(pageUrl: String): ScrollPosition =
@@ -137,8 +154,9 @@ class TabState(
         url = newUrl
     }
 
-    fun updateDisplayedUrl(newUrl: String) {
+    fun updateDisplayedUrl(newUrl: String, serverCertInfo: ServerCertInfo? = null) {
         displayedUrl = newUrl
+        pageServerCertInfo = serverCertInfo
     }
 
     fun addToHistory(newUrl: String) {

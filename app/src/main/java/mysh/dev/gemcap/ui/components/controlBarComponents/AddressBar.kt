@@ -64,6 +64,7 @@ fun AddressBar(
     onUrlChange: (String) -> Unit,
     onGo: (String) -> Unit,
     hasSecureConnection: Boolean,
+    hasCertificateException: Boolean,
     onConnectionInfoClick: () -> Unit,
     suggestions: ImmutableList<HistoryEntry>,
     showSuggestions: Boolean,
@@ -168,6 +169,7 @@ fun AddressBar(
                     leadingIcon = {
                         CertificateValidityIcon(
                             hasSecureConnection = hasSecureConnection,
+                            hasCertificateException = hasCertificateException,
                             onConnectionInfoClick = onConnectionInfoClick
                         )
                     },
@@ -211,18 +213,21 @@ fun AddressBar(
 @Composable
 private fun CertificateValidityIcon(
     hasSecureConnection: Boolean,
+    hasCertificateException: Boolean,
     onConnectionInfoClick: () -> Unit,
 ) {
     IconButton(
         onClick = onConnectionInfoClick,
-        enabled = hasSecureConnection
+        enabled = hasSecureConnection || hasCertificateException
     ) {
         Icon(
             imageVector = if (hasSecureConnection) Icons.Default.Lock else Icons.Default.LockOpen,
             contentDescription = if (hasSecureConnection) "Secure connection" else "Insecure connection",
-            tint = if (hasSecureConnection) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                alpha = 0.5f
-            )
+            tint = when {
+                hasSecureConnection -> MaterialTheme.colorScheme.primary
+                hasCertificateException -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            }
         )
     }
 }

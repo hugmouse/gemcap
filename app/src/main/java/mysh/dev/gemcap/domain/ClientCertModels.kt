@@ -125,7 +125,8 @@ data class CertificateDetailsState(
     val issuer: String,
     val validFrom: Long,
     val validUntil: Long,
-    val isServerCert: Boolean // true for TOFU certs, false for client certs
+    val isServerCert: Boolean, // true for server certs, false for client certs
+    val hasCertificateException: Boolean = false
 )
 
 /**

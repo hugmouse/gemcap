@@ -7,7 +7,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import mysh.dev.gemcap.data.EncryptedIdentityStorage
 import mysh.dev.gemcap.domain.ConsoleCategory
@@ -15,6 +14,8 @@ import mysh.dev.gemcap.domain.ConsoleLevel
 import mysh.dev.gemcap.domain.ConsoleLogger
 import mysh.dev.gemcap.domain.GeminiResponse
 import mysh.dev.gemcap.domain.ServerCertInfo
+import mysh.dev.gemcap.domain.ServerCertificateWarning
+import mysh.dev.gemcap.domain.ServerCertificateInterstitial
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x500.style.BCStyle
 import java.io.ByteArrayOutputStream
@@ -23,7 +24,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.InetSocketAddress
-import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -52,34 +53,7 @@ sealed class GeminiFetchResult {
         val serverCertInfo: ServerCertInfo? = null
     ) : GeminiFetchResult()
 
-    data class TofuWarning(
-        val host: String,
-        val port: Int,
-        val oldFingerprint: String,
-        val newFingerprint: String,
-        val newExpiry: Long,
-        val wasExpired: Boolean,
-        val isCATrusted: Boolean,
-        val pendingUrl: String
-    ) : GeminiFetchResult()
-
-    data class TofuDomainMismatch(
-        val host: String,
-        val certDomains: List<String>,
-        val pendingUrl: String
-    ) : GeminiFetchResult()
-
-    data class TofuExpired(
-        val host: String,
-        val expiredAt: Long,
-        val pendingUrl: String
-    ) : GeminiFetchResult()
-
-    data class TofuNotYetValid(
-        val host: String,
-        val notBefore: Long,
-        val pendingUrl: String
-    ) : GeminiFetchResult()
+    data class CertificateWarning(val interstitial: ServerCertificateInterstitial) : GeminiFetchResult()
 
     data class CertificateRequired(
         val statusCode: Int,
@@ -219,198 +193,140 @@ class GeminiClient(
             "\u2192 $normalizedUrl"
         )
 
-        // First create a plain TCP socket and connect with timeout
-        val rawSocket = Socket()
-        fun closeRawSocket() {
-            runCatching {
-                if (!rawSocket.isClosed) {
-                    rawSocket.close()
-                }
-            }
-        }
+        // Each attempt owns a fresh socket and TLS context. Cancellation must
+        // close pending I/O immediately, including when a server is restarting.
+        var phase = "opening socket"
+        return try {
+            withCancellableSocket { rawSocket ->
+                Log.d(TAG, "Connecting to $host:$port...")
+                phase = "DNS resolution"
+                val address = InetSocketAddress(host, port)
+                phase = "TCP connection"
+                rawSocket.connect(address, CONNECT_TIMEOUT_MS)
 
-        // Close socket when coroutine is cancelled - interrupts blocking I/O
-        currentCoroutineContext().job.invokeOnCompletion { cause ->
-            if (cause != null) {
-                closeRawSocket()
-            }
-        }
+                // Wrap with SSL using the hostname - this properly binds the hostname
+                // to the native SSL object for correct SNI, session management, and
+                // TLS record processing. Using createSocket(socket, host, port, autoClose)
+                // avoids BAD_DECRYPT errors that occur when hostname is only set via
+                // sslParameters after socket creation.
+                val sslSocket = socketFactory.createSocket(
+                    rawSocket, host, port, true  // autoClose = true
+                ) as SSLSocket
 
-        try {
-            Log.d(TAG, "Connecting to $host:$port...")
-            rawSocket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                sslSocket.use {
+                    sslSocket.soTimeout = READ_TIMEOUT_MS
 
-            // Wrap with SSL using the hostname - this properly binds the hostname
-            // to the native SSL object for correct SNI, session management, and
-            // TLS record processing. Using createSocket(socket, host, port, autoClose)
-            // avoids BAD_DECRYPT errors that occur when hostname is only set via
-            // sslParameters after socket creation.
-            val sslSocket = socketFactory.createSocket(
-                rawSocket, host, port, true  // autoClose = true
-            ) as SSLSocket
-
-            sslSocket.use {
-                sslSocket.soTimeout = READ_TIMEOUT_MS
-
-                Log.d(TAG, "Starting TLS handshake for $host...")
-                sslSocket.startHandshake()
-                Log.d(TAG, "TLS handshake completed for $host")
-                try {
-                    Log.d(
-                        TAG,
-                        "TLS session protocol=${sslSocket.session.protocol} cipher=${sslSocket.session.cipherSuite} peerHost=${sslSocket.session.peerHost} address=${sslSocket.inetAddress.hostAddress}"
-                    )
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to read TLS session details", e)
-                }
-
-                val session = sslSocket.session
-                val peerCerts = session.peerCertificates
-                if (peerCerts.isEmpty()) {
-                    return GeminiFetchResult.Error(
-                        IllegalStateException("No peer certificates received from server")
-                    )
-                }
-                val serverCert = peerCerts[0] as? X509Certificate
-                    ?: return GeminiFetchResult.Error(
-                        IllegalStateException("Server certificate is not X509Certificate")
-                    )
-
-                // Build full certificate chain
-                val certChain = peerCerts.filterIsInstance<X509Certificate>().toTypedArray()
-
-                // Perform TOFU check
-                when (val tofuResult =
-                    tofuTrustManager.verify(host, port, serverCert, certChain)) {
-                    is TofuResult.CertificateChanged -> {
-                        if (!tofuResult.wasExpired) {
-                            // Certificate changed before expiry - warn user
-                            return GeminiFetchResult.TofuWarning(
-                                host = host,
-                                port = port,
-                                oldFingerprint = tofuResult.oldFingerprint,
-                                newFingerprint = tofuResult.newFingerprint,
-                                newExpiry = serverCert.notAfter.time,
-                                wasExpired = false,
-                                isCATrusted = tofuResult.isCATrusted,
-                                pendingUrl = normalizedUrl
-                            )
-                        }
-                        // Was expired, already auto-accepted in TofuTrustManager
+                    phase = "TLS handshake"
+                    Log.d(TAG, "Starting TLS handshake for $host...")
+                    sslSocket.startHandshake()
+                    Log.d(TAG, "TLS handshake completed for $host")
+                    try {
+                        Log.d(
+                            TAG,
+                            "TLS session protocol=${sslSocket.session.protocol} cipher=${sslSocket.session.cipherSuite} peerHost=${sslSocket.session.peerHost} address=${sslSocket.inetAddress.hostAddress}"
+                        )
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to read TLS session details", e)
                     }
 
-                    is TofuResult.DomainMismatch -> {
-                        return GeminiFetchResult.TofuDomainMismatch(
-                            host = host,
-                            certDomains = tofuResult.certDomains,
-                            pendingUrl = normalizedUrl
+                    val session = sslSocket.session
+                    val peerCerts = session.peerCertificates
+                    if (peerCerts.isEmpty()) {
+                        return@withCancellableSocket GeminiFetchResult.Error(
+                            IllegalStateException("No peer certificates received from server")
+                        )
+                    }
+                    val serverCert = peerCerts[0] as? X509Certificate
+                        ?: return@withCancellableSocket GeminiFetchResult.Error(
+                            IllegalStateException("Server certificate is not X509Certificate")
+                        )
+
+                    // Build full certificate chain
+                    val certChain = peerCerts.filterIsInstance<X509Certificate>().toTypedArray()
+
+                    phase = "server certificate verification"
+                    // Verify before sending the Gemini request URL or reading any response.
+                    val tofuResult = tofuTrustManager.verify(host, port, serverCert, certChain)
+                    if (tofuResult is TofuResult.Warning) {
+                        return@withCancellableSocket GeminiFetchResult.CertificateWarning(
+                            ServerCertificateInterstitial(tofuResult.warning, normalizedUrl)
                         )
                     }
 
-                    is TofuResult.Expired -> {
-                        return GeminiFetchResult.TofuExpired(
-                            host = host,
-                            expiredAt = tofuResult.expiredAt,
-                            pendingUrl = normalizedUrl
+                    phase = "sending Gemini request"
+                    // Send Request
+                    val writer = sslSocket.outputStream.bufferedWriter()
+                    writer.write("$normalizedUrl\r\n")
+                    writer.flush()
+
+                    phase = "reading Gemini response"
+                    // Read response
+                    val inputStream = sslSocket.inputStream
+                    val response = if (outputFile != null) {
+                        parseResponseToFile(inputStream, outputFile, onProgress)
+                    } else {
+                        parseResponse(inputStream, onProgress)
+                    }
+                    Log.d(TAG, "Fetch response status=${response.status} meta='${response.meta}'")
+                    consoleLogger.log(
+                        ConsoleCategory.NETWORK,
+                        ConsoleLevel.INFO,
+                        "\u2190 ${response.status} ${response.meta}",
+                        detail = "URL: $normalizedUrl\nSize: ${response.body?.size ?: 0} bytes"
+                    )
+
+                    // Handle client certificate required responses
+                    if (response.status in 60..62) {
+                        Log.d(TAG, "Client cert required status=${response.status} url=$normalizedUrl")
+                        return@withCancellableSocket GeminiFetchResult.CertificateRequired(
+                            statusCode = response.status,
+                            meta = response.meta,
+                            url = normalizedUrl
                         )
                     }
 
-                    is TofuResult.NotYetValid -> {
-                        return GeminiFetchResult.TofuNotYetValid(
-                            host = host,
-                            notBefore = tofuResult.notBefore,
-                            pendingUrl = normalizedUrl
-                        )
-                    }
+                    // Build server cert info for the padlock icon
+                    val certInfo = ServerCertInfo(
+                        host = host,
+                        commonName = extractCommonName(serverCert.subjectX500Principal.name),
+                        issuer = serverCert.issuerX500Principal.name,
+                        fingerprint = Fingerprints.certSha256Hex(serverCert),
+                        validFrom = serverCert.notBefore.time,
+                        validUntil = serverCert.notAfter.time,
+                        isTrusted = tofuResult != TofuResult.UserException
+                    )
 
-                    else -> { /* Trusted or FirstUse - proceed */
-                    }
-                }
-
-                // Send Request
-                val writer = sslSocket.outputStream.bufferedWriter()
-                writer.write("$normalizedUrl\r\n")
-                writer.flush()
-
-                // Read response
-                val inputStream = sslSocket.inputStream
-                val response = if (outputFile != null) {
-                    parseResponseToFile(inputStream, outputFile, onProgress)
-                } else {
-                    parseResponse(inputStream, onProgress)
-                }
-                Log.d(TAG, "Fetch response status=${response.status} meta='${response.meta}'")
-                consoleLogger.log(
-                    ConsoleCategory.NETWORK,
-                    ConsoleLevel.INFO,
-                    "\u2190 ${response.status} ${response.meta}",
-                    detail = "URL: $normalizedUrl\nSize: ${response.body?.size ?: 0} bytes"
-                )
-
-                // Handle client certificate required responses
-                if (response.status in 60..62) {
-                    Log.d(TAG, "Client cert required status=${response.status} url=$normalizedUrl")
-                    return GeminiFetchResult.CertificateRequired(
-                        statusCode = response.status,
-                        meta = response.meta,
-                        url = normalizedUrl
+                    GeminiFetchResult.Success(
+                        response,
+                        tofuResult,
+                        certInfo
                     )
                 }
-
-                // Build server cert info for the padlock icon
-                val certInfo = ServerCertInfo(
-                    host = host,
-                    commonName = extractCommonName(serverCert.subjectX500Principal.name),
-                    issuer = serverCert.issuerX500Principal.name,
-                    fingerprint = Fingerprints.certSha256Hex(serverCert),
-                    validFrom = serverCert.notBefore.time,
-                    validUntil = serverCert.notAfter.time,
-                    isTrusted = true
-                )
-
-                return GeminiFetchResult.Success(
-                    response,
-                    TofuResult.Trusted,
-                    certInfo
-                )
             }
-        } catch (e: java.net.SocketException) {
-            closeRawSocket()
-            // Check if socket was closed due to cancellation
-            currentCoroutineContext().ensureActive()  // Throws CancellationException if cancelled
-            Log.e(TAG, "Failed to fetch: $url", e)
-            consoleLogger.log(
-                ConsoleCategory.ERROR,
-                ConsoleLevel.ERROR,
-                "\u2715 ${e.javaClass.simpleName}: ${e.message ?: "Unknown error"}",
-                detail = "URL: $url"
-            )
-            return GeminiFetchResult.Error(e)
-        } catch (e: SSLException) {
-            closeRawSocket()
-            Log.e(TAG, "SSL error fetching: $url", e)
-            consoleLogger.log(
-                ConsoleCategory.ERROR,
-                ConsoleLevel.ERROR,
-                "\u2715 ${e.javaClass.simpleName}: ${e.message ?: "Unknown error"}",
-                detail = "URL: $url"
-            )
-            return GeminiFetchResult.Error(e)
         } catch (e: CancellationException) {
-            closeRawSocket()
             throw e
-        } catch (e: Exception) {
-            // SocketException, SSLException, and CancellationException are handled above.
-            // Keep this fallback so fetchWithRetry can surface unexpected runtime failures.
-            closeRawSocket()
-            Log.e(TAG, "Failed to fetch: $url", e)
+        } catch (e: SocketTimeoutException) {
+            currentCoroutineContext().ensureActive()
+            val timeout = SocketTimeoutException("Connection timed out during $phase").apply { initCause(e) }
+            Log.e(TAG, "Timeout during $phase for $host:$port", e)
             consoleLogger.log(
                 ConsoleCategory.ERROR,
                 ConsoleLevel.ERROR,
-                "\u2715 ${e.javaClass.simpleName}: ${e.message ?: "Unknown error"}",
-                detail = "URL: $url"
+                timeout.message ?: "Connection timed out",
+                detail = "Server: $host:$port"
             )
-            return GeminiFetchResult.Error(e)
+            GeminiFetchResult.Error(timeout)
+        } catch (e: Exception) {
+            // Cancellation can close a blocking socket with SocketException or SSLException.
+            currentCoroutineContext().ensureActive()
+            Log.e(TAG, "Failed during $phase for $host:$port", e)
+            consoleLogger.log(
+                ConsoleCategory.ERROR,
+                ConsoleLevel.ERROR,
+                "✕ ${e.javaClass.simpleName}: ${e.message ?: "Unknown error"}",
+                detail = "Server: $host:$port; phase: $phase"
+            )
+            GeminiFetchResult.Error(e)
         }
     }
 
@@ -433,13 +349,8 @@ class GeminiClient(
             upper.contains("DECRYPTION_FAILED")
     }
 
-    fun bypassDomainCheck(host: String, port: Int = 1965) {
-        tofuTrustManager.addDomainBypass(host, port)
-    }
-
-    fun acceptCertificateAndRetry(host: String, port: Int, fingerprint: String, expiry: Long) {
-        tofuTrustManager.acceptNewCertificate(host, port, fingerprint, expiry)
-    }
+    fun allowCertificateException(warning: ServerCertificateWarning) =
+        tofuTrustManager.allowCertificateException(warning)
 
     private data class ParsedHeader(val status: Int, val meta: String)
 

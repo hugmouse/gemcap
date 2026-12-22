@@ -57,10 +57,6 @@ class CertificateManager(
         )
     }
 
-    fun updateServerCertInfo(info: ServerCertInfo?) {
-        certificateState = certificateState.copy(currentServerCertInfo = info)
-    }
-
     fun findBestMatch(host: String, path: String): String? {
         return certRepository.findBestMatch(host, path)?.alias
     }
@@ -292,23 +288,8 @@ class CertificateManager(
         }
     }
 
-    fun showTofuDetails(host: String, newFingerprint: String, newExpiry: Long) {
-        updateDialogState(
-            getDialogState().copy(
-                certificateDetails = CertificateDetailsState(
-                    commonName = host,
-                    fingerprint = newFingerprint,
-                    issuer = "Self-signed (TOFU)",
-                    validFrom = System.currentTimeMillis(),
-                    validUntil = newExpiry,
-                    isServerCert = true
-                )
-            )
-        )
-    }
-
-    fun showConnectionInfo() {
-        val certInfo = certificateState.currentServerCertInfo ?: return
+    fun showConnectionInfo(info: ServerCertInfo?) {
+        val certInfo = info ?: return
         updateDialogState(
             getDialogState().copy(
                 certificateDetails = CertificateDetailsState(
@@ -317,7 +298,8 @@ class CertificateManager(
                     issuer = certInfo.issuer,
                     validFrom = certInfo.validFrom,
                     validUntil = certInfo.validUntil,
-                    isServerCert = true
+                    isServerCert = true,
+                    hasCertificateException = !certInfo.isTrusted
                 )
             )
         )

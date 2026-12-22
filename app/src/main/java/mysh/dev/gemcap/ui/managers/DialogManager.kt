@@ -9,15 +9,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import mysh.dev.gemcap.domain.DownloadPromptState
 import mysh.dev.gemcap.domain.InputPromptState
-import mysh.dev.gemcap.domain.TofuDomainMismatchState
-import mysh.dev.gemcap.domain.TofuWarningState
 import mysh.dev.gemcap.network.BackoffManager
-import mysh.dev.gemcap.network.GeminiClient
 import mysh.dev.gemcap.ui.model.DialogState
-import mysh.dev.gemcap.util.GeminiUri
 
 class DialogManager(
-    private val client: GeminiClient,
     private val backoffManager: BackoffManager,
     private val scope: CoroutineScope,
     private val onBackoffExpired: (String) -> Unit
@@ -48,48 +43,6 @@ class DialogManager(
 
     fun dismissInputPrompt() {
         dialogState = dialogState.copy(inputPrompt = null)
-    }
-
-    // TOFU warnings
-    fun showTofuWarning(state: TofuWarningState) {
-        dialogState = dialogState.copy(tofuWarning = state)
-    }
-
-    fun getTofuWarning(): TofuWarningState? = dialogState.tofuWarning
-
-    fun acceptTofuWarning(): Boolean {
-        val warning = dialogState.tofuWarning ?: return false
-        dialogState = dialogState.copy(tofuWarning = null)
-        client.acceptCertificateAndRetry(
-            warning.host,
-            warning.port,
-            warning.newFingerprint,
-            warning.newExpiry
-        )
-        return true
-    }
-
-    fun rejectTofuWarning() {
-        dialogState = dialogState.copy(tofuWarning = null)
-    }
-
-    // Domain mismatch
-    fun showDomainMismatch(state: TofuDomainMismatchState) {
-        dialogState = dialogState.copy(tofuDomainMismatch = state)
-    }
-
-    fun getDomainMismatch(): TofuDomainMismatchState? = dialogState.tofuDomainMismatch
-
-    fun acceptDomainMismatch(): TofuDomainMismatchState? {
-        val state = dialogState.tofuDomainMismatch ?: return null
-        dialogState = dialogState.copy(tofuDomainMismatch = null)
-        val port = GeminiUri.port(state.pendingUrl)
-        client.bypassDomainCheck(state.host, port)
-        return state
-    }
-
-    fun rejectDomainMismatch() {
-        dialogState = dialogState.copy(tofuDomainMismatch = null)
     }
 
     // Download prompts

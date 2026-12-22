@@ -12,13 +12,11 @@ import mysh.dev.gemcap.ui.callbacks.BrowserCallbacks
 import mysh.dev.gemcap.ui.components.dialogs.BackoffCountdownDialog
 import mysh.dev.gemcap.ui.components.dialogs.CertificateDetailsDialog
 import mysh.dev.gemcap.ui.components.dialogs.CertificateSelectionDialog
-import mysh.dev.gemcap.ui.components.dialogs.DomainMismatchDialog
 import mysh.dev.gemcap.ui.components.dialogs.DownloadPromptDialog
 import mysh.dev.gemcap.ui.components.dialogs.IdentityGenerationDialog
 import mysh.dev.gemcap.ui.components.dialogs.IdentityImportDialog
 import mysh.dev.gemcap.ui.components.dialogs.IdentityUsageDialog
 import mysh.dev.gemcap.ui.components.dialogs.InputPromptDialog
-import mysh.dev.gemcap.ui.components.dialogs.TofuWarningDialog
 import mysh.dev.gemcap.ui.components.sheets.IdentityMenuSheet
 import mysh.dev.gemcap.ui.model.CertificateState
 import mysh.dev.gemcap.ui.model.DialogState
@@ -68,25 +66,6 @@ fun DialogOrchestrator(
             promptState = inputPrompt,
             onSubmit = { callbacks.onSubmitInput(it) },
             onDismiss = { callbacks.onDismissInput() }
-        )
-    }
-
-    // TOFU domain mismatch dialog
-    dialogState.tofuDomainMismatch?.let { domainMismatch ->
-        DomainMismatchDialog(
-            state = domainMismatch,
-            onAccept = { callbacks.onAcceptDomainMismatch() },
-            onReject = { callbacks.onRejectDomainMismatch() }
-        )
-    }
-
-    // TOFU certificate warning dialog
-    dialogState.tofuWarning?.let { tofuWarning ->
-        TofuWarningDialog(
-            state = tofuWarning,
-            onAccept = { callbacks.onAcceptTofuWarning() },
-            onReject = { callbacks.onRejectTofuWarning() },
-            onViewDetails = { callbacks.onViewTofuDetails() }
         )
     }
 

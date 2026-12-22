@@ -6,6 +6,8 @@ import androidx.core.content.edit
 import mysh.dev.gemcap.domain.ConsoleCategory
 import mysh.dev.gemcap.domain.ConsoleLevel
 import mysh.dev.gemcap.domain.ConsoleLogger
+import mysh.dev.gemcap.domain.ServerCertificateProblem
+import mysh.dev.gemcap.domain.ServerCertificateWarning
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x500.style.BCStyle
 import java.security.cert.CertificateException
@@ -20,30 +22,8 @@ private const val DEFAULT_GEMINI_PORT = 1965
 sealed class TofuResult {
     data object Trusted : TofuResult()
     data object FirstUse : TofuResult()
-    data class CertificateChanged(
-        val host: String,
-        val port: Int,
-        val oldFingerprint: String,
-        val newFingerprint: String,
-        val oldExpiryTime: Long,
-        val wasExpired: Boolean,
-        val isCATrusted: Boolean
-    ) : TofuResult()
-
-    data class DomainMismatch(
-        val host: String,
-        val certDomains: List<String>
-    ) : TofuResult()
-
-    data class Expired(
-        val host: String,
-        val expiredAt: Long
-    ) : TofuResult()
-
-    data class NotYetValid(
-        val host: String,
-        val notBefore: Long
-    ) : TofuResult()
+    data class Warning(val warning: ServerCertificateWarning) : TofuResult()
+    data object UserException : TofuResult()
 }
 
 /*
@@ -58,8 +38,7 @@ class TofuTrustManager(
 
     private val sharedPreferences = context.getSharedPreferences("tofu_certs", Context.MODE_PRIVATE)
 
-    // Session-only domain mismatch bypasses (cleared when app process dies)
-    private val domainBypassHosts = mutableSetOf<String>()
+    private val exceptions = SessionCertificateExceptions()
 
     private val systemTrustManager: X509TrustManager? by lazy {
         try {
@@ -118,45 +97,34 @@ class TofuTrustManager(
      * Checks both CN and Subject Alternative Names (SANs).
      */
     private fun verifyDomain(cert: X509Certificate, domain: String): Boolean {
-        val domainLower = domain.lowercase()
-
-        // Check Subject Alternative Names first (preferred method)
-        try {
-            cert.subjectAlternativeNames?.forEach { san ->
-                val type = san[0] as? Int ?: return@forEach
-                val value = san[1] as? String ?: return@forEach
-
-                // Type 2 = DNS name
-                if (type == 2) {
-                    if (matchesDomain(value.lowercase(), domainLower)) {
-                        return true
-                    }
-                }
-            }
+        val normalized = domain.removePrefix("[").removeSuffix("]").lowercase(java.util.Locale.ROOT)
+        val isIp = android.net.InetAddresses.isNumericAddress(normalized)
+        val expectedType = if (isIp) 7 else 2
+        val names = try {
+            cert.subjectAlternativeNames.orEmpty().filter { it.firstOrNull() == expectedType }
         } catch (e: Exception) {
-            Log.d(TAG, "Error checking SANs", e)
+            return false
         }
-
-        // Fall back to Common Name (only if no SANs present, per RFC 6125)
+        // IP addresses require an IP SAN; DNS SANs take precedence over the common name.
+        if (names.isNotEmpty() || isIp) {
+            return names.any { san ->
+                val value = san.getOrNull(1) as? String ?: return@any false
+                if (isIp) {
+                    android.net.InetAddresses.isNumericAddress(value) &&
+                        android.net.InetAddresses.parseNumericAddress(value) ==
+                        android.net.InetAddresses.parseNumericAddress(normalized)
+                } else matchesDomain(value.lowercase(java.util.Locale.ROOT), normalized)
+            }
+        }
         val cn = extractCommonName(cert.subjectX500Principal.name)
-        return cn != null && matchesDomain(cn.lowercase(), domainLower)
+        return cn != null && matchesDomain(cn.lowercase(java.util.Locale.ROOT), normalized)
     }
 
-    /**
-     * Matches domain against a pattern (supports wildcard like *.example.com)
-     */
     private fun matchesDomain(pattern: String, domain: String): Boolean {
         if (pattern == domain) return true
-
-        // Wildcard matching: *.example.com matches sub.example.com but not example.com
-        if (pattern.startsWith("*.")) {
-            val suffix = pattern.substring(1) // ".example.com"
-            if (domain.endsWith(suffix) && domain.count { it == '.' } >= suffix.count { it == '.' }) {
-                return true
-            }
-        }
-
-        return false
+        if (!pattern.startsWith("*.")) return false
+        val suffix = pattern.substring(1)
+        return domain.endsWith(suffix) && domain.count { it == '.' } == suffix.count { it == '.' }
     }
 
     /**
@@ -173,7 +141,7 @@ class TofuTrustManager(
             cert.subjectAlternativeNames?.forEach { san ->
                 val type = san[0] as? Int ?: return@forEach
                 val value = san[1] as? String ?: return@forEach
-                if (type == 2) { // DNS name
+                if (type == 2 || type == 7) { // DNS name or IP address
                     domains.add(value)
                 }
             }
@@ -199,15 +167,7 @@ class TofuTrustManager(
         }
     }
 
-    /**
-     * Adds a session-only domain bypass for a host:port.
-     * This allows connections where the certificate doesn't match the domain.
-     */
-    fun addDomainBypass(host: String, port: Int = DEFAULT_GEMINI_PORT) {
-        val key = "${host.lowercase()};${if (port <= 0) DEFAULT_GEMINI_PORT else port}"
-        domainBypassHosts.add(key)
-        Log.d(TAG, "Added domain bypass for $key (session-only)")
-    }
+    fun allowCertificateException(warning: ServerCertificateWarning) = exceptions.allow(warning)
 
     /**
      * Creates a trust key from domain and port.
@@ -215,161 +175,67 @@ class TofuTrustManager(
      */
     private fun makeTrustKey(domain: String, port: Int): String {
         val effectivePort = if (port <= 0) DEFAULT_GEMINI_PORT else port
-        return "${domain.lowercase()};$effectivePort"
+        return "${domain.lowercase(java.util.Locale.ROOT)};$effectivePort"
     }
 
     /**
-     * Main TOFU verification method.
-     *
-     * Flow:
-     * 1. Check if certificate is CA-trusted
-     * 2. Verify domain matches certificate
-     * 3. Check if certificate is not expired
-     * 4. Look up existing trust entry by domain:port key
-     * 5. If trusted cert exists:
-     *    - Verify fingerprint matches
-     *    - If CA-trusted, allow update
-     * 6. If no trust exists:
-     *    - Store fingerprint + validity date
-     * 7. Auto-save on successful trust
+     * Evaluate all problems before writing a pin. Exceptions preserve the existing pin,
+     * are scoped to the exact certificate and origin, and expire with this client.
      */
+    @Synchronized
     fun verify(
         host: String,
         port: Int = DEFAULT_GEMINI_PORT,
         cert: X509Certificate,
         chain: Array<X509Certificate> = arrayOf(cert)
     ): TofuResult {
-        // Step 1: Check CA trust
-        val isCATrusted = isCATrusted(chain)
-        Log.d(TAG, "Certificate for $host:$port - CA trusted: $isCATrusted")
-
-        // Step 2: Verify domain matches certificate
-        val isDomainValid = verifyDomain(cert, host)
-        if (!isDomainValid) {
-            // Check if user has bypassed domain check for this session
-            val bypassKey = "${host.lowercase()};${if (port <= 0) DEFAULT_GEMINI_PORT else port}"
-            if (bypassKey !in domainBypassHosts) {
-                Log.w(TAG, "Domain mismatch for $host")
-                consoleLogger.log(
-                    ConsoleCategory.SECURITY,
-                    ConsoleLevel.WARNING,
-                    "\u26A0 Domain mismatch for $host"
-                )
-                return TofuResult.DomainMismatch(
-                    host = host,
-                    certDomains = getCertDomains(cert)
-                )
-            }
-            Log.d(TAG, "Domain mismatch for $host bypassed (session-only)")
-        }
-
-        // Step 3: Check certificate validity dates
-        val now = Date()
-        if (cert.notBefore.after(now)) {
-            Log.w(TAG, "Certificate not yet valid for $host until ${cert.notBefore}")
-            return TofuResult.NotYetValid(
-                host = host,
-                notBefore = cert.notBefore.time
-            )
-        }
-        if (cert.notAfter.before(now)) {
-            Log.w(TAG, "Certificate expired for $host at ${cert.notAfter}")
-            return TofuResult.Expired(
-                host = host,
-                expiredAt = cert.notAfter.time
-            )
-        }
-
-        // Step 4: Look up existing trust entry
-        val trustKey = makeTrustKey(host, port)
+        val effectivePort = if (port <= 0) DEFAULT_GEMINI_PORT else port
+        val trustKey = makeTrustKey(host, effectivePort)
         val fingerprint = getPublicKeyFingerprint(cert)
         val savedFingerprint = sharedPreferences.getString("${trustKey}_fp", null)
         val savedExpiry = sharedPreferences.getLong("${trustKey}_expiry", 0L)
-
-        // Step 5: If trusted cert exists
-        if (savedFingerprint != null) {
-            val storedCertStillValid = savedExpiry > 0 && Date(savedExpiry).after(now)
-
-            if (storedCertStillValid) {
-                // Stored cert is still valid
-                if (savedFingerprint == fingerprint) {
-                    // Fingerprint matches - trusted
-                    consoleLogger.log(
-                        ConsoleCategory.SECURITY,
-                        ConsoleLevel.INFO,
-                        "\uD83D\uDD12 TOFU: known host $host"
-                    )
-                    return TofuResult.Trusted
-                }
-
-                // Fingerprint doesn't match - cert changed before expiry
-                // If CA-trusted, allow silent update
-                if (isCATrusted) {
-                    Log.d(TAG, "CA-trusted cert change for $host, auto-updating trust")
-                    saveCertificate(trustKey, fingerprint, cert.notAfter.time)
-                    return TofuResult.Trusted
-                }
-
-                // Not CA-trusted and changed - warn user
-                consoleLogger.log(
-                    ConsoleCategory.SECURITY,
-                    ConsoleLevel.WARNING,
-                    "\u26A0 TOFU: certificate changed for $host",
-                    detail = "Old: $savedFingerprint\nNew: $fingerprint"
-                )
-                return TofuResult.CertificateChanged(
-                    host = host,
-                    port = port,
-                    oldFingerprint = savedFingerprint,
-                    newFingerprint = fingerprint,
-                    oldExpiryTime = savedExpiry,
-                    wasExpired = false,
-                    isCATrusted = false
-                )
-            } else {
-                // Stored cert expired - update with new cert
-                if (savedFingerprint == fingerprint) {
-                    // Same key, just update expiry
-                    saveCertificate(trustKey, fingerprint, cert.notAfter.time)
-                    return TofuResult.Trusted
-                }
-
-                // Different fingerprint but old cert expired - auto-accept
-                Log.d(TAG, "Previous cert for $host expired, auto-accepting new cert")
-                saveCertificate(trustKey, fingerprint, cert.notAfter.time)
-
-                // Return CertificateChanged with wasExpired=true so caller knows it was auto-accepted
-                return TofuResult.CertificateChanged(
-                    host = host,
-                    port = port,
-                    oldFingerprint = savedFingerprint,
-                    newFingerprint = fingerprint,
-                    oldExpiryTime = savedExpiry,
-                    wasExpired = true,
-                    isCATrusted = isCATrusted
-                )
-            }
+        val now = Date()
+        val isCATrusted = isCATrusted(chain)
+        val storedCertStillValid = savedExpiry > now.time
+        val problems = buildSet {
+            if (!verifyDomain(cert, host)) add(ServerCertificateProblem.DOMAIN_MISMATCH)
+            if (cert.notBefore.after(now)) add(ServerCertificateProblem.NOT_YET_VALID)
+            if (cert.notAfter.before(now)) add(ServerCertificateProblem.EXPIRED)
+            if (savedFingerprint != null && storedCertStillValid &&
+                savedFingerprint != fingerprint && !isCATrusted
+            ) add(ServerCertificateProblem.PUBLIC_KEY_CHANGED)
+        }
+        if (problems.isNotEmpty()) {
+            val warning = ServerCertificateWarning(
+                host = host,
+                port = effectivePort,
+                fingerprint = Fingerprints.certSha256Hex(cert),
+                problems = problems,
+                certDomains = getCertDomains(cert),
+                validFrom = cert.notBefore.time,
+                validUntil = cert.notAfter.time,
+                previousPublicKeyFingerprint = savedFingerprint,
+                publicKeyFingerprint = fingerprint
+            )
+            val allowed = exceptions.permits(warning)
+            consoleLogger.log(
+                ConsoleCategory.SECURITY,
+                ConsoleLevel.WARNING,
+                "Certificate problems for $host:$effectivePort",
+                detail = "${problems.joinToString()} (session exception: $allowed)"
+            )
+            return if (allowed) TofuResult.UserException else TofuResult.Warning(warning)
         }
 
-        // Step 6: No existing trust - first use, store and trust
-        Log.d(TAG, "First use for $host:$port, storing fingerprint")
-        saveCertificate(trustKey, fingerprint, cert.notAfter.time)
-        consoleLogger.log(
-            ConsoleCategory.SECURITY,
-            ConsoleLevel.INFO,
-            "\uD83D\uDD12 TOFU: first visit to $host",
-            detail = "SHA-256: $fingerprint"
-        )
-        return TofuResult.FirstUse
-    }
-
-    /**
-     * Manually accept a new certificate (user confirmed).
-     */
-    fun acceptNewCertificate(host: String, port: Int, fingerprint: String, expiry: Long) {
-        val trustKey = makeTrustKey(host, port)
-        Log.d(TAG, "User accepted new certificate for $host:$port")
-        saveCertificate(trustKey, fingerprint, expiry)
+        // Preserve the established TOFU renewal rules for certificates with no problems.
+        if (savedFingerprint == null || !storedCertStillValid || savedFingerprint != fingerprint ||
+            cert.notAfter.time > savedExpiry
+        ) {
+            // A valid renewal using the same public key extends its pin lifetime.
+            // Keep the longer stored lifetime if an older certificate is served again.
+            saveCertificate(trustKey, fingerprint, cert.notAfter.time)
+        }
+        return if (savedFingerprint == null) TofuResult.FirstUse else TofuResult.Trusted
     }
 
     private fun saveCertificate(trustKey: String, fingerprint: String, expiry: Long) {

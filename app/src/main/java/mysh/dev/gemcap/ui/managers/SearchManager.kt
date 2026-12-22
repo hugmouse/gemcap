@@ -56,21 +56,24 @@ class SearchManager {
         searchState = searchState.copy(
             query = query,
             results = results.toImmutableList(),
-            currentResultIndex = if (results.isNotEmpty()) 0 else -1
+            currentResultIndex = if (results.isNotEmpty()) 0 else -1,
+            selectionRequestId = searchState.selectionRequestId + 1
         )
     }
 
     fun goToNextResult() {
         if (searchState.results.isEmpty()) return
         searchState = searchState.copy(
-            currentResultIndex = (searchState.currentResultIndex + 1) % searchState.results.size
+            currentResultIndex = (searchState.currentResultIndex + 1) % searchState.results.size,
+            selectionRequestId = searchState.selectionRequestId + 1
         )
     }
 
     fun goToPreviousResult() {
         if (searchState.results.isEmpty()) return
         searchState = searchState.copy(
-            currentResultIndex = (searchState.currentResultIndex - 1 + searchState.results.size) % searchState.results.size
+            currentResultIndex = (searchState.currentResultIndex - 1 + searchState.results.size) % searchState.results.size,
+            selectionRequestId = searchState.selectionRequestId + 1
         )
     }
 }

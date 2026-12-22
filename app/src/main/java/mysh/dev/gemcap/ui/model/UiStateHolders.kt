@@ -14,9 +14,6 @@ import mysh.dev.gemcap.domain.ClientCertificate
 import mysh.dev.gemcap.domain.DownloadPromptState
 import mysh.dev.gemcap.domain.HistoryEntry
 import mysh.dev.gemcap.domain.InputPromptState
-import mysh.dev.gemcap.domain.ServerCertInfo
-import mysh.dev.gemcap.domain.TofuDomainMismatchState
-import mysh.dev.gemcap.domain.TofuWarningState
 
 /**
  * State holder for AddressBar
@@ -28,6 +25,7 @@ data class AddressBarState(
     val navigationGeneration: Int,
     val url: String,
     val hasSecureConnection: Boolean,
+    val hasCertificateException: Boolean = false,
     val autocomplete: AutocompleteState
 )
 
@@ -59,7 +57,8 @@ data class SearchState(
     val query: String = "",
     val isActive: Boolean = false,
     val results: ImmutableList<Int> = persistentListOf(),
-    val currentResultIndex: Int = -1
+    val currentResultIndex: Int = -1,
+    val selectionRequestId: Long = 0
 )
 
 /**
@@ -68,14 +67,12 @@ data class SearchState(
 @Stable
 data class DialogState(
     val inputPrompt: InputPromptState? = null,
-    val tofuWarning: TofuWarningState? = null,
     val downloadPrompt: DownloadPromptState? = null,
     val certificateRequired: CertificateRequiredState? = null,
     val certificateDetails: CertificateDetailsState? = null,
     val identityUsage: IdentityUsageState? = null,
     val backoff: BackoffState? = null,
     val downloadMessage: String? = null,
-    val tofuDomainMismatch: TofuDomainMismatchState? = null,
     val showIdentityImport: Boolean = false
 )
 
@@ -130,8 +127,7 @@ data class SettingsState(
  */
 @Stable
 data class CertificateState(
-    val clientCertificates: ImmutableList<ClientCertificate> = persistentListOf(),
-    val currentServerCertInfo: ServerCertInfo? = null
+    val clientCertificates: ImmutableList<ClientCertificate> = persistentListOf()
 )
 
 /**

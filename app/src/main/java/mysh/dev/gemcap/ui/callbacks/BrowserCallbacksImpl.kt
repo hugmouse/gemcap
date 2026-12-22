@@ -37,6 +37,10 @@ class BrowserCallbacksImpl(
     override fun onForward() = viewModel.goForward()
     override fun onRefresh() = viewModel.reload()
     override fun onHome() = viewModel.goHome()
+    override fun onProceedCertificateWarning(tabId: String, warning: mysh.dev.gemcap.domain.ServerCertificateInterstitial) =
+        viewModel.proceedCertificateWarning(tabId, warning)
+    override fun onLeaveCertificateWarning(tabId: String, warning: mysh.dev.gemcap.domain.ServerCertificateInterstitial) =
+        viewModel.leaveCertificateWarning(tabId, warning)
 
     // TabCallbacks
     override fun onNewTab() = viewModel.addNewTab()
@@ -118,11 +122,6 @@ class BrowserCallbacksImpl(
     // DialogCallbacks
     override fun onSubmitInput(input: String) = viewModel.submitInput(input)
     override fun onDismissInput() = viewModel.dismissInputPrompt()
-    override fun onAcceptTofuWarning() = viewModel.acceptTofuWarning()
-    override fun onRejectTofuWarning() = viewModel.rejectTofuWarning()
-    override fun onViewTofuDetails() = viewModel.showTofuCertificateDetails()
-    override fun onAcceptDomainMismatch() = viewModel.acceptDomainMismatch()
-    override fun onRejectDomainMismatch() = viewModel.rejectDomainMismatch()
     override fun onConfirmDownload() = viewModel.confirmDownload()
     override fun onDismissDownload() = viewModel.dismissDownloadPrompt()
     override fun onCancelBackoff() = viewModel.cancelBackoff()

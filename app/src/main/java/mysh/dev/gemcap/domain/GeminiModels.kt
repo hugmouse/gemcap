@@ -141,7 +141,8 @@ data class GeminiError(
     val statusCode: Int,
     val message: String,
     val isTemporary: Boolean,  // true for 4x, false for 5x
-    val canRetry: Boolean
+    val canRetry: Boolean,
+    val certificateInterstitial: ServerCertificateInterstitial? = null
 ) {
     val title: String
         get() = when (statusCode) {
@@ -160,22 +161,6 @@ data class GeminiError(
             else -> if (isTemporary) "Temporary Failure" else "Permanent Failure"
         }
 }
-
-data class TofuWarningState(
-    val host: String,
-    val port: Int = 1965,
-    val oldFingerprint: String,
-    val newFingerprint: String,
-    val newExpiry: Long,
-    val isCATrusted: Boolean = false,
-    val pendingUrl: String
-)
-
-data class TofuDomainMismatchState(
-    val host: String,
-    val certDomains: List<String>,
-    val pendingUrl: String
-)
 
 data class DownloadPromptState(
     val url: String,

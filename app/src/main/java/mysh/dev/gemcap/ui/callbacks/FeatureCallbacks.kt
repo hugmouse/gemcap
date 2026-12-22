@@ -20,6 +20,8 @@ interface NavigationCallbacks {
     fun onForward()
     fun onRefresh()
     fun onHome()
+    fun onProceedCertificateWarning(tabId: String, warning: mysh.dev.gemcap.domain.ServerCertificateInterstitial)
+    fun onLeaveCertificateWarning(tabId: String, warning: mysh.dev.gemcap.domain.ServerCertificateInterstitial)
 }
 
 interface TabCallbacks {
@@ -91,11 +93,6 @@ interface CertificateCallbacks {
 interface DialogCallbacks {
     fun onSubmitInput(input: String)
     fun onDismissInput()
-    fun onAcceptTofuWarning()
-    fun onRejectTofuWarning()
-    fun onViewTofuDetails()
-    fun onAcceptDomainMismatch()
-    fun onRejectDomainMismatch()
     fun onConfirmDownload()
     fun onDismissDownload()
     fun onCancelBackoff()
