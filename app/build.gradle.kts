@@ -13,10 +13,8 @@ android {
         applicationId = "mysh.dev.gemcap"
         minSdk = 29
         targetSdk = 36
-        versionCode = 11
-        versionName = "11.0"
-
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        versionCode = 12
+        versionName = "12.0"
     }
 
     buildTypes {
@@ -61,13 +59,7 @@ dependencies {
     implementation(libs.androidx.media3.ui.compose.material3)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.common)
-    testImplementation(libs.junit)
-    androidTestImplementation(libs.androidx.junit)
-    androidTestImplementation(libs.androidx.espresso.core)
-    androidTestImplementation(platform(libs.androidx.compose.bom))
-    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.tooling)
-    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
