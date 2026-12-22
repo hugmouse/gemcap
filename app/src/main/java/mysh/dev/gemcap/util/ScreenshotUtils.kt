@@ -35,7 +35,7 @@ object ScreenshotUtils {
         topCropDp: Int = DEFAULT_TOP_CROP_DP
     ): ImageBitmap? {
         return try {
-            val scaledBitmap = captureAndCrop(view, density, topCropDp) ?: return null
+            val scaledBitmap = captureAndCrop(view, density, topCropDp)
             val result = scaledBitmap.asImageBitmap()
             // Don't recycle — asImageBitmap() wraps the bitmap
             result
@@ -56,7 +56,7 @@ object ScreenshotUtils {
         bookmarkId: String
     ): String? {
         return try {
-            val scaledBitmap = captureAndCrop(view, density, DEFAULT_TOP_CROP_DP) ?: return null
+            val scaledBitmap = captureAndCrop(view, density, DEFAULT_TOP_CROP_DP)
 
             val dir = File(context.filesDir, BOOKMARK_PREVIEWS_DIR)
             if (!dir.exists()) dir.mkdirs()
@@ -78,7 +78,7 @@ object ScreenshotUtils {
      * Captures a view, crops the top area, and scales down by 4x.
      * Caller manages the returned bitmap's lifecycle.
      */
-    private fun captureAndCrop(view: View, density: Density, topCropDp: Int): Bitmap? {
+    private fun captureAndCrop(view: View, density: Density, topCropDp: Int): Bitmap {
         val bitmap = view.drawToBitmap()
         val topCropHeight = with(density) { topCropDp.dp.toPx() }.toInt()
 

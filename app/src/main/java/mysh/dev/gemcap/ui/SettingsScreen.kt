@@ -60,10 +60,10 @@ fun SettingsScreen(
     onFontSizeChange: (FontSize) -> Unit,
     onSearchEngineChange: (SearchEngine) -> Unit,
     onHomePageChange: (String) -> Unit,
-    developerMode: Boolean = false,
-    onDeveloperModeChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    developerMode: Boolean = false,
+    onDeveloperModeChange: (Boolean) -> Unit = {}
 ) {
     BackHandler(onBack = onDismiss)
 

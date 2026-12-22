@@ -1,10 +1,9 @@
 package mysh.dev.gemcap.ui.console
 
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.SecondaryScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,7 +41,7 @@ fun ConsoleTabBar(
         }
     }
 
-    ScrollableTabRow(
+    SecondaryScrollableTabRow(
         selectedTabIndex = tabs.indexOf(selectedTab).coerceAtLeast(0),
         modifier = modifier,
         containerColor = ConsoleColors.background,

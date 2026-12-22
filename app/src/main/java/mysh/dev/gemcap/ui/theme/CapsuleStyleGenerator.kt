@@ -27,8 +27,8 @@ data class CapsuleStyle(
 // Core color utilities: src/ui/color.c, src/ui/color.h
 object CapsuleStyleGenerator {
     // Lagrange: src/ui/color.h:249 (minSat_HSLColor)
-    private const val minSatHsl = 0.013f
-    private const val saturationPreference = 1f
+    private const val MIN_SAT_HSL = 0.013f
+    private const val SATURATION_PREFERENCE = 1f
 
     private enum class Theme {
         COLORFUL_DARK,
@@ -204,7 +204,7 @@ object CapsuleStyleGenerator {
 
         setDefaultLinkColors(palette, core, theme)
         setDefaultNonLinkColors(palette, core, theme)
-        applySaturationPreference(palette, saturationPreference)
+        applySaturationPreference(palette)
         applySeededThemeColors(palette, core, theme, isDarkMode, identity.paletteSeed)
         setDerivedThemeColors(palette, core, theme)
 
@@ -308,11 +308,11 @@ object CapsuleStyleGenerator {
         }
     }
 
-    private fun applySaturationPreference(palette: ThemePalette, saturation: Float) {
+    private fun applySaturationPreference(palette: ThemePalette) {
         for (id in allColorIds) {
             if (!isLinkColor(id)) {
                 val color = hsl(palette[id])
-                setHsl(palette, id, color.copy(sat = color.sat * saturation))
+                setHsl(palette, id, color.copy(sat = color.sat * SATURATION_PREFERENCE))
             }
         }
     }
@@ -355,7 +355,7 @@ object CapsuleStyleGenerator {
         if (theme == Theme.COLORFUL_DARK) {
             val base = HslColor(
                 hue = seedHues[primIndex],
-                sat = 0.8f * ((themeSeed shr 24) and 0xffu).toFloat() / 255f + minSatHsl,
+                sat = 0.8f * ((themeSeed shr 24) and 0xffu).toFloat() / 255f + MIN_SAT_HSL,
                 lum = 0.06f + 0.09f * (((themeSeed shr 5) and 0x7u).toFloat() / 7f),
                 alpha = 1f
             )
@@ -468,7 +468,7 @@ object CapsuleStyleGenerator {
                 }
             }
             if (!isLinkColor(id)) {
-                color = color.copy(sat = color.sat * saturationPreference)
+                color = color.copy(sat = color.sat * SATURATION_PREFERENCE)
             }
             setHsl(palette, id, color)
         }
@@ -669,8 +669,8 @@ object CapsuleStyleGenerator {
     private fun addSatLum(color: HslColor, sat: Float, lum: Float): HslColor {
         return HslColor(
             hue = color.hue,
-            sat = (color.sat + sat).coerceIn(minSatHsl, 1f),
-            lum = (color.lum + lum).coerceIn(minSatHsl, 1f),
+            sat = (color.sat + sat).coerceIn(MIN_SAT_HSL, 1f),
+            lum = (color.lum + lum).coerceIn(MIN_SAT_HSL, 1f),
             alpha = color.alpha
         )
     }

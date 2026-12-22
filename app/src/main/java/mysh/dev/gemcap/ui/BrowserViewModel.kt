@@ -23,6 +23,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -234,7 +235,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         data class Error(val error: GeminiError) : FetchResult()
     }
     private sealed class EmbeddedMediaFetchResult {
-        data class Success(val response: GeminiResponse, val finalUrl: String) :
+        data class Success(val response: GeminiResponse) :
             EmbeddedMediaFetchResult()
         data class Error(val message: String) : EmbeddedMediaFetchResult()
     }
@@ -1347,15 +1348,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         cacheKey: String,
         media: GeminiContent.EmbeddedMedia
     ) {
-        var cacheDir = File(getApplication<Application>().cacheDir, "media")
-        cacheDir.mkdirs()
-        if (!cacheDir.exists() || !cacheDir.isDirectory) {
-            Log.w("BrowserViewModel", "Failed to create media cache dir, falling back to app cacheDir")
-            cacheDir = getApplication<Application>().cacheDir
-        }
-        val tempFile = File.createTempFile("media_", ".tmp", cacheDir)
-
+        var fileToDelete: File? = null
         try {
+            val tempFile = withContext(Dispatchers.IO) {
+                val appCacheDir = getApplication<Application>().cacheDir
+                val mediaCacheDir = File(appCacheDir, "media")
+                val cacheDir = if (mediaCacheDir.mkdirs() || mediaCacheDir.isDirectory) {
+                    mediaCacheDir
+                } else {
+                    Log.w("BrowserViewModel", "Failed to create media cache dir, falling back to app cacheDir")
+                    appCacheDir
+                }
+                File.createTempFile("media_", ".tmp", cacheDir).also { fileToDelete = it }
+            }
             var lastReportedBytes = 0L
             when (val result = fetchEmbeddedMediaWithRedirects(
                 initialUrl = resolvedUrl,
@@ -1387,11 +1392,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     val resolvedMimeType = mimeType.ifBlank { media.mimeType }
                     val mediaType = resolvedMimeType.substringBefore("/")
 
-                    if (mediaType == "image" && tempFile.length() <= IMAGE_IN_MEMORY_MAX_BYTES) {
-                        // Confirmed image with safe size — load into memory for display and caching
-                        val bytes = tempFile.readBytes()
-                        tempFile.delete()
-                        val stableData = StableByteArray(bytes)
+                    val imageBytes = if (mediaType == "image") {
+                        withContext(Dispatchers.IO) {
+                            if (tempFile.length() <= IMAGE_IN_MEMORY_MAX_BYTES) tempFile.readBytes() else null
+                        }
+                    } else {
+                        null
+                    }
+
+                    if (imageBytes != null) {
+                        val stableData = StableByteArray(imageBytes)
                         embeddedMediaCache.put(cacheKey, stableData, resolvedMimeType)
                         updateEmbeddedMedia(
                             tab = tab,
@@ -1424,18 +1434,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                 downloadProgress = null
                             )
                         }
-                        if (updated && (mediaType == "audio" || mediaType == "video")) {
-                            withContext(Dispatchers.Main) {
+                        if (updated) {
+                            fileToDelete = null
+                            if (mediaType == "audio" || mediaType == "video") {
                                 playerManager.playFromFile(tempFile, resolvedMimeType, "${tab.id}:${itemId}")
                             }
-                        } else if (!updated) {
-                            tempFile.delete()
                         }
                     }
                 }
 
                 is EmbeddedMediaFetchResult.Error -> {
-                    tempFile.delete()
                     updateEmbeddedMedia(
                         tab = tab,
                         itemId = itemId,
@@ -1449,9 +1457,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             }
-        } catch (e: Exception) {
-            tempFile.delete()
-            throw e
+        } finally {
+            fileToDelete?.let { file ->
+                withContext(NonCancellable + Dispatchers.IO) {
+                    file.delete()
+                }
+            }
         }
     }
 
@@ -1627,14 +1638,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             maxRedirects = maxRedirects,
             onProgress = onProgress,
             outputFile = outputFile,
-            mapResult = { result, currentUrl ->
+            mapResult = { result, _ ->
                 when (result) {
                     is GeminiFetchResult.Success -> {
                         val response = result.response
                         when (response.status) {
                             in 20..29 -> {
                                 RedirectLoopResult.Complete(
-                                    EmbeddedMediaFetchResult.Success(response, currentUrl)
+                                    EmbeddedMediaFetchResult.Success(response)
                                 )
                             }
 

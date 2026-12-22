@@ -406,7 +406,7 @@ class EncryptedIdentityStorage private constructor(
         return null
     }
 
-    private data class DecryptedIdentity(
+    private class DecryptedIdentity(
         val privateKeyAlgorithm: String,
         val privateKeyBytes: ByteArray,
         val certificateBytes: ByteArray

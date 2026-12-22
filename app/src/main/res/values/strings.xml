@@ -5,7 +5,6 @@
     <string name="clear_history_label">Clear History</string>
     <string name="clear_history_confirm">Are you sure you want to clear all browsing history?</string>
     <string name="clear_history_content_description">Clear history</string>
-    <string name="history_close_content_description">Close</string>
     <string name="clear_button">Clear</string>
     <string name="cancel_button">Cancel</string>
     <string name="history_time_just_now">Just now</string>
@@ -29,28 +28,11 @@
     <string name="embedded_media_type_audio">Audio</string>
     <string name="embedded_media_type_video">Video</string>
     <string name="embedded_media_type_file">File</string>
-    <string name="embedded_media_status_preparing_audio">Preparing audio…</string>
-    <string name="embedded_media_status_playing">Playing</string>
-    <string name="embedded_media_status_paused">Paused</string>
-    <string name="embedded_media_status_ready">Ready to play</string>
-    <string name="embedded_media_play">Play</string>
-    <string name="embedded_media_pause">Pause</string>
-    <string name="embedded_media_restart">Restart</string>
-    <string name="embedded_media_error_unable_start_audio">Unable to start audio</string>
-    <string name="embedded_media_error_playback">Playback error</string>
-    <string name="embedded_media_error_unable_play_file">Unable to play this audio file</string>
-    <string name="embedded_media_error_unable_pause_audio">Unable to pause audio</string>
-    <string name="embedded_media_error_unable_restart_audio">Unable to restart audio</string>
     <string name="embedded_media_loaded_format">%1$s loaded (%2$s)</string>
     <string name="embedded_media_load_error_content_description">Load error</string>
     <string name="embedded_media_failed_to_load">Failed to load %1$s</string>
     <string name="embedded_media_tap_to_retry">Tap to retry</string>
     <string name="embedded_media_unknown_size">unknown size</string>
-    <string name="embedded_media_error_tofu_domain_mismatch">Certificate domain mismatch for %1$s. Certificate is valid for: %2$s</string>
-    <string name="embedded_media_error_tofu_domain_mismatch_unknown">unknown domains</string>
-    <string name="embedded_media_error_tofu_warning">Certificate changed for %1$s. Open the page directly to review and accept it.</string>
-    <string name="embedded_media_error_tofu_expired">Server certificate expired on %1$s</string>
-    <string name="embedded_media_error_tofu_not_yet_valid">Server certificate is not yet valid (valid from %1$s)</string>
     <string name="embedded_media_error_client_cert_required">Client certificate required (%1$d)</string>
     <string name="embedded_media_error_client_cert_required_with_meta">Client certificate required (%1$d): %2$s</string>
     <string name="embedded_media_error_connection">Connection error while loading media</string>
@@ -65,11 +47,9 @@
     <string name="embedded_media_error_unexpected_status">Unexpected Gemini status %1$d: %2$s</string>
     <string name="embedded_media_error_too_many_redirects">Too many redirects (max %1$d)</string>
     <string name="embedded_media_playback_error">Playback error: %1$s</string>
-    <string name="embedded_media_unsupported_format">Unsupported format: %1$s</string>
     <string name="embedded_media_hide_video">Hide video</string>
     <string name="embedded_media_fullscreen">Fullscreen</string>
     <string name="embedded_media_exit_fullscreen">Exit fullscreen</string>
-    <string name="embedded_media_video_content_description">Video from %1$s</string>
     <string name="embedded_media_download_unavailable">Download failed: media data not available for %1$s</string>
 
     <!-- Identity Import/Export -->
