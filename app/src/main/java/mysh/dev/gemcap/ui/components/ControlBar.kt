@@ -13,6 +13,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -69,26 +70,29 @@ fun ControlBar(
         } else {
             NavigationButtons(
                 canGoBack = toolbarState.canGoBack,
-                onBack = { callbacks.onBack() },
+                onBack = callbacks::onBack,
                 canGoForward = toolbarState.canGoForward,
-                onForward = { callbacks.onForward() },
-                onRefresh = { callbacks.onRefresh() },
-                onHome = { callbacks.onHome() },
+                onForward = callbacks::onForward,
+                onRefresh = callbacks::onRefresh,
+                onHome = callbacks::onHome,
                 isCompactMode = toolbarState.isCompactMode
             )
 
-            AddressBar(
-                url = addressBarState.url,
-                onUrlChange = { callbacks.onUrlChange(it) },
-                onGo = { url -> callbacks.onGo(url) },
-                hasSecureConnection = addressBarState.hasSecureConnection,
-                onConnectionInfoClick = { callbacks.onConnectionInfoClick() },
-                suggestions = addressBarState.autocomplete.suggestions,
-                showSuggestions = addressBarState.autocomplete.showSuggestions,
-                onSuggestionClick = { callbacks.onSuggestionClick(it) },
-                onSuggestionsDismiss = { callbacks.onSuggestionsDismiss() },
-                modifier = Modifier.weight(1f)
-            )
+            // Address drafts belong to the tab being edited until explicit navigation.
+            key(addressBarState.tabId, addressBarState.navigationGeneration) {
+                AddressBar(
+                    url = addressBarState.url,
+                    onUrlChange = { callbacks.onUrlChange(it) },
+                    onGo = { url -> callbacks.onGo(url) },
+                    hasSecureConnection = addressBarState.hasSecureConnection,
+                    onConnectionInfoClick = { callbacks.onConnectionInfoClick() },
+                    suggestions = addressBarState.autocomplete.suggestions,
+                    showSuggestions = addressBarState.autocomplete.showSuggestions,
+                    onSuggestionClick = { callbacks.onSuggestionClick(it) },
+                    onSuggestionsDismiss = { callbacks.onSuggestionsDismiss() },
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
             if (toolbarState.isCompactMode) {
                 IconButton(onClick = { callbacks.onNewTab() }) {

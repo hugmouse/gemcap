@@ -20,10 +20,12 @@ import mysh.dev.gemcap.domain.TofuWarningState
 
 /**
  * State holder for AddressBar
- * changes when URL / autocomplete / connection status change.
+ * changes when tab / navigation / URL / autocomplete / connection status change.
  */
 @Stable
 data class AddressBarState(
+    val tabId: String?,
+    val navigationGeneration: Int,
     val url: String,
     val hasSecureConnection: Boolean,
     val autocomplete: AutocompleteState

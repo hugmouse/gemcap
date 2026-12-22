@@ -143,12 +143,14 @@ class TabState(
 
     fun addToHistory(newUrl: String) {
         synchronized(history) {
-            // If we are not at the end of history, clear forward history
-            if (historyIndex < history.size - 1) {
-                history.subList(historyIndex + 1, history.size).clear()
+            // Reopening the current URL keeps both back and forward history intact.
+            if (history.getOrNull(historyIndex) != newUrl) {
+                if (historyIndex < history.size - 1) {
+                    history.subList(historyIndex + 1, history.size).clear()
+                }
+                history.add(newUrl)
+                historyIndex = history.size - 1
             }
-            history.add(newUrl)
-            historyIndex = history.size - 1
         }
         url = newUrl
     }

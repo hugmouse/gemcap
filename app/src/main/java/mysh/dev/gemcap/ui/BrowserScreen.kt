@@ -185,6 +185,8 @@ fun BrowserScreen(
         derivedStateOf {
             val tab = viewModel.activeTab
             AddressBarState(
+                tabId = tab?.id,
+                navigationGeneration = viewModel.addressNavigationGeneration,
                 url = tab?.url ?: "",
                 hasSecureConnection = viewModel.certificateState.currentServerCertInfo != null,
                 autocomplete = viewModel.autocompleteState

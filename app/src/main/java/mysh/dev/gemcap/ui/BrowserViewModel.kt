@@ -9,6 +9,7 @@ import android.util.Log
 import android.view.View
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.Density
@@ -16,8 +17,10 @@ import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -164,7 +167,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         client = client,
         backoffManager = backoffManager,
         scope = viewModelScope,
-        onBackoffExpired = { loadPage(addToHistory = false, forceReload = true) }
+        onBackoffExpired = { loadPage(addToHistory = false, forceReload = true, resetAddressDraft = false) }
     )
 
     private val certificateManager = CertificateManager(
@@ -188,6 +191,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val tabs get() = tabManager.tabs
     val activeTabId: String? get() = tabManager.activeTabId
     val activeTab: TabState? get() = tabManager.activeTab
+
+    // Any explicit navigation abandons the current address draft, regardless of its UI entry point.
+    var addressNavigationGeneration by mutableIntStateOf(0)
+        private set
 
     val searchState: SearchState get() = searchManager.searchState
     val dialogState: DialogState get() = dialogManager.getState()
@@ -269,7 +276,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         if (restoredTabSession == null) {
-            loadPage(addToHistory = true)
+            loadPage(addToHistory = true, resetAddressDraft = false)
         } else {
             reloadRestoredTabs()
         }
@@ -312,7 +319,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private fun reloadRestoredTabs() {
         // Only load the active tab immediately; other tabs load on first selection
         activeTabId ?: return
-        loadPage(addToHistory = false)
+        loadPage(addToHistory = false, resetAddressDraft = false)
     }
 
     // Search delegation
@@ -322,13 +329,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun goToPreviousResult() = searchManager.goToPreviousResult()
 
     // Tab delegation
+    private fun dismissTabTransientState() {
+        searchManager.dismissSearch()
+        historyManager.clearAutocomplete()
+    }
+
     fun addNewTab() {
+        dismissTabTransientState()
         tabManager.addNewTab()
         loadPage(addToHistory = true)
     }
 
     fun closeTab(tabId: String) {
         val closingActiveTab = activeTabId == tabId
+        if (closingActiveTab) dismissTabTransientState()
         val replacesLastTab = closingActiveTab && tabManager.tabs.size == 1
         loadingJobs[tabId]?.cancel()
         loadingJobs.remove(tabId)
@@ -346,6 +360,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectTab(tabId: String) {
+        if (tabId != activeTabId) dismissTabTransientState()
         tabManager.selectTab(tabId)
         loadActiveTabIfNeeded()
     }
@@ -354,7 +369,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         // Restored background tabs load the first time they become active.
         val tab = activeTab ?: return
         if (!tab.isLoading && tab.content.isEmpty() && tab.error == null && tab.rawBody == null) {
-            loadPage(addToHistory = false)
+            loadPage(addToHistory = false, resetAddressDraft = false)
         }
     }
 
@@ -814,15 +829,37 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
-    fun loadPage(addToHistory: Boolean = false, forceReload: Boolean = false) {
+    private fun handleLoadError(tab: TabState, targetUrl: String, error: GeminiError) {
+        // The visible error belongs to the navigation target, not the last successful page.
+        // Keep previous successful pages in the cache for Back/Forward.
+        tab.title = tab.getPageTitle(targetUrl) ?: pageTitleFromUrl(targetUrl)
+        tab.rememberPageTitle(targetUrl, tab.title)
+        tab.capsuleIdentity = CapsuleIdentityGenerator.fromUrl(targetUrl)
+        tab.content = persistentListOf()
+        tab.rawBody = null
+        tab.updateDisplayedUrl(targetUrl)
+        tab.error = error
+        schedulePersistTabSession()
+    }
+
+    fun loadPage(
+        addToHistory: Boolean = false,
+        forceReload: Boolean = false,
+        resetAddressDraft: Boolean = true
+    ) {
         val currentTab = activeTab ?: return
+        if (resetAddressDraft) {
+            addressNavigationGeneration++
+            historyManager.clearAutocomplete()
+        }
         val tabId = currentTab.id
 
         loadingJobs[tabId]?.cancel()
         cancelEmbeddedMediaJobsForTab(tabId)
         cleanupTempMediaFiles(currentTab)
 
-        val job = viewModelScope.launch {
+        // Register the job before execution; local and cached loads can finish synchronously.
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             var targetUrl = currentTab.url.trim()
             val isLocalPage = targetUrl == HOME_URL || targetUrl == GEMTEXT_URL
 
@@ -888,7 +925,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     }
                     return@launch
                 } finally {
-                    if (forceReload && loadingJobs[tabId] == coroutineContext[Job]) {
+                    if (loadingJobs[tabId] == coroutineContext[Job]) {
                         currentTab.isLoading = false
                         loadingJobs.remove(tabId)
                     }
@@ -898,7 +935,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (!addToHistory && !forceReload) {
                 val cached = currentTab.getCachedPage(targetUrl)
                 if (cached != null) {
-                    currentTab.applyCachedPage(targetUrl, cached)
+                    try {
+                        currentTab.applyCachedPage(targetUrl, cached)
+                    } finally {
+                        if (loadingJobs[tabId] == coroutineContext[Job]) {
+                            currentTab.isLoading = false
+                            loadingJobs.remove(tabId)
+                        }
+                    }
                     return@launch
                 }
             }
@@ -950,7 +994,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                 url = targetUrl
                             )
                         } else {
-                            currentTab.error = result.error
+                            handleLoadError(currentTab, targetUrl, result.error)
                         }
                     }
                 }
@@ -958,11 +1002,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 // Don't treat cancellation as an error - just let it propagate
                 throw e
             } catch (e: Exception) {
-                currentTab.error = GeminiError(
-                    statusCode = 0,
-                    message = e.message ?: "Unknown Error",
-                    isTemporary = true,
-                    canRetry = true
+                handleLoadError(
+                    currentTab, targetUrl, GeminiError(
+                        statusCode = 0,
+                        message = e.message ?: "Unknown Error",
+                        isTemporary = true,
+                        canRetry = true
+                    )
                 )
                 Log.e("BrowserViewModel", "Failed to load page: ${currentTab.url}", e)
             } finally {
@@ -974,6 +1020,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         loadingJobs[tabId] = job
+        job.start()
     }
 
     fun onLinkClick(linkUrl: String) {
@@ -1064,6 +1111,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // Image handling
     fun openImageInNewTab(imageUrl: String) {
+        dismissTabTransientState()
         tabManager.openImageInNewTab(imageUrl)
         loadPage(addToHistory = true)
     }
