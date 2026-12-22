@@ -29,7 +29,6 @@ import androidx.compose.ui.unit.sp
 fun SearchTextOnPageBar(
     modifier: Modifier = Modifier,
     query: String,
-    onQueryChange: (String) -> Unit,
     onSearch: (String) -> Unit,
     onClose: () -> Unit,
     resultCount: Int = 0,
@@ -52,10 +51,7 @@ fun SearchTextOnPageBar(
         }
         BasicTextField(
             value = query,
-            onValueChange = {
-                onQueryChange(it)
-                onSearch(it)
-            },
+            onValueChange = onSearch,
             singleLine = true,
             textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),

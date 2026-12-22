@@ -43,6 +43,7 @@ data class ToolbarState(
     val showMenu: Boolean,
     val searchActive: Boolean,
     val hasActiveIdentity: Boolean,
+    val searchQuery: String = "",
     val searchResultCount: Int = 0,
     val searchCurrentIndex: Int = -1
 )

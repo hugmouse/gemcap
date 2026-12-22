@@ -203,6 +203,7 @@ fun BrowserScreen(
                 isBookmarked = viewModel.isCurrentPageBookmarked,
                 showMenu = viewModel.panelState.showMenu,
                 searchActive = viewModel.searchState.isActive,
+                searchQuery = viewModel.searchState.query,
                 hasActiveIdentity = viewModel.hasActiveIdentityForCurrentUrl,
                 searchResultCount = viewModel.searchState.results.size,
                 searchCurrentIndex = viewModel.searchState.currentResultIndex
@@ -287,16 +288,16 @@ private fun BrowserScaffold(
     val shouldGoHome = activeTab != null && !canGoBack && !isAtHome
 
     BackHandler(
-        enabled = (canGoBack || shouldGoHome) &&
+        enabled = (toolbarState.searchActive || canGoBack || shouldGoHome) &&
                 !showTabSwitcher &&
                 !panelState.showBookmarks &&
                 !panelState.showHistory &&
                 !panelState.showSettings
     ) {
-        if (canGoBack) {
-            callbacks.onBack()
-        } else if (shouldGoHome) {
-            callbacks.onHome()
+        when {
+            toolbarState.searchActive -> callbacks.onToggleSearch()
+            canGoBack -> callbacks.onBack()
+            shouldGoHome -> callbacks.onHome()
         }
     }
 
@@ -620,9 +621,10 @@ private fun GeminiContentList(
             }
     }
 
-    LaunchedEffect(currentPageUrl, searchState.currentResultIndex) {
-        if (searchState.currentResultIndex != -1) {
-            listState.animateScrollToItem(searchState.currentResultIndex)
+    val selectedResultItemIndex = searchState.results.getOrNull(searchState.currentResultIndex)
+    LaunchedEffect(listState, selectedResultItemIndex, content.size) {
+        if (selectedResultItemIndex != null && selectedResultItemIndex in content.indices) {
+            listState.animateScrollToItem(selectedResultItemIndex)
         }
     }
 
@@ -692,7 +694,7 @@ private fun GeminiContentList(
                     itemsIndexed(
                         items = content, key = { _, item -> item.id }) { index, item ->
                         val highlight =
-                            searchState.query.isNotBlank() && index == searchState.currentResultIndex
+                            searchState.query.isNotBlank() && index == selectedResultItemIndex
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.TopCenter

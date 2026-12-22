@@ -13,10 +13,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -40,7 +36,6 @@ fun ControlBar(
     modifier: Modifier = Modifier
 ) {
     val borderColor = MaterialTheme.colorScheme.surfaceVariant
-    var searchQuery by remember { mutableStateOf("") }
 
     Row(
         modifier = modifier
@@ -62,9 +57,8 @@ fun ControlBar(
     ) {
         if (toolbarState.searchActive) {
             SearchTextOnPageBar(
-                query = searchQuery,
-                onQueryChange = { searchQuery = it },
-                onSearch = { callbacks.onSearch(it) },
+                query = toolbarState.searchQuery,
+                onSearch = callbacks::onSearch,
                 onClose = { callbacks.onToggleSearch() },
                 resultCount = toolbarState.searchResultCount,
                 currentIndex = toolbarState.searchCurrentIndex,

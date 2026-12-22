@@ -836,6 +836,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
 
+            if (targetUrl != currentTab.displayedUrl) searchManager.dismissSearch()
+
             if (addToHistory) {
                 currentTab.addToHistory(targetUrl)
                 schedulePersistTabSession()

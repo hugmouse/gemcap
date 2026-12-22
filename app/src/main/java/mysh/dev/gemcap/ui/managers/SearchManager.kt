@@ -20,6 +20,10 @@ class SearchManager {
         }
     }
 
+    fun dismissSearch() {
+        if (searchState.isActive) searchState = SearchState()
+    }
+
     fun search(query: String, content: List<GeminiContent>?) {
         if (content == null) return
 
