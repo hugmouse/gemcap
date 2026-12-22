@@ -81,6 +81,7 @@ import mysh.dev.gemcap.ui.model.PanelState
 import mysh.dev.gemcap.ui.model.SearchState
 import mysh.dev.gemcap.ui.model.SettingsState
 import mysh.dev.gemcap.ui.model.TabState
+import mysh.dev.gemcap.ui.model.pageTitleFromUrl
 import mysh.dev.gemcap.R
 import mysh.dev.gemcap.util.DownloadUtils
 import mysh.dev.gemcap.util.GeminiUri
@@ -251,12 +252,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val restoredTabSession = settingsRepository.tabSession
 
     init {
+        historyManager.refresh()
+        // Recover titles for sessions written before history entries included a title.
+        val historyTitles = historyManager.history
+            .filter { it.title.isNotBlank() && it.title != "New Tab" }
+            .distinctBy { it.url }
+            .associate { it.url to it.title }
         tabManager.initialize(
             initialTabs = restoredTabSession?.tabs.orEmpty(),
-            activeIndex = restoredTabSession?.activeTabIndex ?: 0
+            activeIndex = restoredTabSession?.activeTabIndex ?: 0,
+            historyTitles = historyTitles
         )
         bookmarkManager.refresh()
-        historyManager.refresh()
         certificateManager.refresh()
         if (certRepository.consumeBetaMigrationNotice()) {
             viewModelScope.launch {
@@ -447,7 +454,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         TabHistoryEntrySession(
                             url = url.trim().ifBlank { settingsManager.getHomePage() },
                             scrollIndex = scroll.firstVisibleItemIndex,
-                            scrollOffset = scroll.firstVisibleItemScrollOffset
+                            scrollOffset = scroll.firstVisibleItemScrollOffset,
+                            title = tab.getPageTitle(url)
                         )
                     },
                     currentIndex = window.currentIndex.coerceIn(0, window.entries.lastIndex)
@@ -693,6 +701,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         tab.updateDisplayedUrl(finalUrl)
         tab.cachePage(finalUrl, tab.content, tab.rawBody, tab.title, tab.capsuleIdentity)
+        if (!addToHistory && finalUrl != targetUrl) {
+            // Reloads retain the requested URL in the history window.
+            tab.rememberPageTitle(targetUrl, tab.title)
+        }
+        schedulePersistTabSession()
         if (addToHistory) {
             historyManager.record(finalUrl, tab.title)
         }
@@ -723,9 +736,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tab.rawBody = bodyString
         val parsedContent = GeminiParser.parse(bodyString, baseUrl = finalUrl).toImmutableList()
         tab.content = parsedContent
-        parsedContent.filterIsInstance<GeminiContent.Heading>()
-            .firstOrNull { it.level == 1 }
-            ?.let { tab.title = it.text }
+        tab.title = parsedContent.filterIsInstance<GeminiContent.Heading>()
+            .firstOrNull { it.level == 1 && it.text.isNotBlank() }?.text
+            ?: pageTitleFromUrl(finalUrl)
     }
 
     private fun handleTextResponse(
@@ -843,9 +856,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             baseUrl = targetUrl
                         ).toImmutableList()
                         currentTab.content = parsedContent
-                        parsedContent.filterIsInstance<GeminiContent.Heading>()
-                            .firstOrNull { it.level == 1 }
-                            ?.let { currentTab.title = it.text }
+                        currentTab.title = parsedContent.filterIsInstance<GeminiContent.Heading>()
+                            .firstOrNull { it.level == 1 && it.text.isNotBlank() }?.text
+                            ?: pageTitleFromUrl(targetUrl)
                         currentTab.error = null
                         currentTab.updateDisplayedUrl(targetUrl)
                         currentTab.cachePage(
@@ -855,6 +868,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             currentTab.title,
                             currentTab.capsuleIdentity
                         )
+                        schedulePersistTabSession()
                     } else {
                         currentTab.error = GeminiError(
                             statusCode = 0,

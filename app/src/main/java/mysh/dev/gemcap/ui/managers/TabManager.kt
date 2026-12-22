@@ -5,8 +5,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import mysh.dev.gemcap.data.TabSessionState
+import mysh.dev.gemcap.domain.CapsuleIdentityGenerator
 import mysh.dev.gemcap.ui.model.ScrollPosition
 import mysh.dev.gemcap.ui.model.TabState
+import mysh.dev.gemcap.ui.model.pageTitleFromUrl
 
 class TabManager(
     private val getHomePage: () -> String,
@@ -20,7 +22,11 @@ class TabManager(
     val activeTab: TabState?
         get() = tabs.find { it.id == activeTabId }
 
-    fun initialize(initialTabs: List<TabSessionState> = emptyList(), activeIndex: Int = 0) {
+    fun initialize(
+        initialTabs: List<TabSessionState> = emptyList(),
+        activeIndex: Int = 0,
+        historyTitles: Map<String, String> = emptyMap()
+    ) {
         tabs.clear()
         val restoredTabs = if (initialTabs.isNotEmpty()) {
             initialTabs.mapNotNull { sessionTab ->
@@ -30,6 +36,12 @@ class TabManager(
                 val safeIndex = sessionTab.currentIndex.coerceIn(0, sessionTab.entries.lastIndex)
                 val currentEntry = sessionTab.entries[safeIndex]
                 val tab = TabState(initialUrl = currentEntry.url)
+                sessionTab.entries.forEach { entry ->
+                    val title = entry.title ?: historyTitles[entry.url]
+                    title?.let { tab.rememberPageTitle(entry.url, it) }
+                }
+                tab.title = tab.getPageTitle(currentEntry.url) ?: pageTitleFromUrl(currentEntry.url)
+                tab.capsuleIdentity = CapsuleIdentityGenerator.fromUrl(currentEntry.url)
                 tab.restoreHistory(
                     historyUrls = sessionTab.entries.map { it.url },
                     index = safeIndex

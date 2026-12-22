@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import mysh.dev.gemcap.ui.components.CapsuleTabIcon
 import mysh.dev.gemcap.ui.theme.rememberTabChrome
 import mysh.dev.gemcap.ui.model.TabState
 
@@ -68,14 +69,10 @@ fun TabCard(
             ) {
                 // Title area
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!tab.capsuleIdentity?.icon.isNullOrBlank()) {
-                        Text(
-                            text = tab.capsuleIdentity?.icon.orEmpty(),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = capsuleStyle?.chromeAccentColor ?: titleColor,
-                            modifier = Modifier.padding(end = 6.dp)
-                        )
-                    }
+                    CapsuleTabIcon(
+                        icon = tab.capsuleIdentity?.icon,
+                        color = capsuleStyle?.chromeAccentColor ?: titleColor
+                    )
                     Text(
                         text = tab.title.ifEmpty { "New Tab" },
                         style = MaterialTheme.typography.labelLarge,

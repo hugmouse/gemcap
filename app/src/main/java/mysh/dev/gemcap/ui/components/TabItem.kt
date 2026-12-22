@@ -55,14 +55,10 @@ fun TabItem(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 32.dp)
             ) {
-                if (!tab.capsuleIdentity?.icon.isNullOrBlank()) {
-                    Text(
-                        text = tab.capsuleIdentity?.icon.orEmpty(),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = capsuleStyle?.chromeAccentColor ?: titleColor,
-                        modifier = Modifier.padding(end = 6.dp)
-                    )
-                }
+                CapsuleTabIcon(
+                    icon = tab.capsuleIdentity?.icon,
+                    color = capsuleStyle?.chromeAccentColor ?: titleColor
+                )
                 Text(
                     text = tab.title.ifEmpty { "New Tab" },
                     style = MaterialTheme.typography.labelLarge,

@@ -39,7 +39,8 @@ data class TabSessionState(
 data class TabHistoryEntrySession(
     val url: String,
     val scrollIndex: Int,
-    val scrollOffset: Int
+    val scrollOffset: Int,
+    val title: String? = null
 )
 
 class SettingsRepository(context: Context) {
@@ -74,7 +75,9 @@ class SettingsRepository(context: Context) {
                                         scrollIndex = entryJson.optInt("scrollIndex", 0)
                                             .coerceAtLeast(0),
                                         scrollOffset = entryJson.optInt("scrollOffset", 0)
-                                            .coerceAtLeast(0)
+                                            .coerceAtLeast(0),
+                                        title = (entryJson.opt("title") as? String)
+                                            ?.takeIf { it.isNotBlank() }
                                     )
                                 )
                             }
@@ -116,6 +119,7 @@ class SettingsRepository(context: Context) {
                             put("url", entry.url)
                             put("scrollIndex", entry.scrollIndex.coerceAtLeast(0))
                             put("scrollOffset", entry.scrollOffset.coerceAtLeast(0))
+                            entry.title?.takeIf { it.isNotBlank() }?.let { put("title", it) }
                         }
                     )
                 }

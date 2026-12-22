@@ -1,6 +1,7 @@
 package mysh.dev.gemcap.ui.model
 
 import androidx.compose.runtime.Stable
+import androidx.core.net.toUri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -10,6 +11,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import mysh.dev.gemcap.domain.CapsuleIdentity
 import mysh.dev.gemcap.domain.GeminiContent
+import mysh.dev.gemcap.domain.GeminiConstants.GEMTEXT_URL
 import mysh.dev.gemcap.domain.GeminiConstants.HOME_URL
 import mysh.dev.gemcap.domain.GeminiError
 import java.util.Collections
@@ -35,6 +37,17 @@ data class PersistedHistoryWindow(
     val currentIndex: Int,
     val scrollPositions: Map<String, ScrollPosition>
 )
+
+internal fun pageTitleFromUrl(url: String): String = when (url) {
+    HOME_URL -> "Home"
+    GEMTEXT_URL -> "Gemtext"
+    else -> {
+        val uri = url.toUri()
+        uri.lastPathSegment?.takeIf { it.isNotBlank() }
+            ?: uri.host?.takeIf { it.isNotBlank() }
+            ?: "New Tab"
+    }
+}
 
 @Stable
 class TabState(
@@ -63,6 +76,15 @@ class TabState(
     // Page cache for back/forward navigation
     private val pageCache = ConcurrentHashMap<String, PageCache>()
 
+    // Titles survive session restore independently from full page content.
+    private val pageTitles = ConcurrentHashMap<String, String>()
+
+    internal fun getPageTitle(pageUrl: String): String? = pageTitles[pageUrl]
+
+    internal fun rememberPageTitle(pageUrl: String, pageTitle: String) {
+        if (pageTitle.isNotBlank()) pageTitles[pageUrl] = pageTitle
+    }
+
     // Scroll position cache for back/forward navigation
     private val scrollPositions = ConcurrentHashMap<String, ScrollPosition>()
 
@@ -82,6 +104,7 @@ class TabState(
         pageCapsuleIdentity: CapsuleIdentity?
     ) {
         pageCache[pageUrl] = PageCache(pageContent, pageRawBody, pageTitle, pageCapsuleIdentity)
+        rememberPageTitle(pageUrl, pageTitle)
     }
 
     /**

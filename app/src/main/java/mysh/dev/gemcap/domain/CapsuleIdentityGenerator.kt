@@ -14,8 +14,7 @@ object CapsuleIdentityGenerator {
     private val usersPathPattern = Regex("^/users/([^/?#]+)", RegexOption.IGNORE_CASE)
 
     // Lagrange: src/gmdocument.c:1549-1556 (siteIcons)
-    // TODO: not all of them are being rendered correctly out of the box lmao,
-    // I guess I have to now figure out how fontpacks work?
+    // The tab UI substitutes a vector globe when Android lacks a glyph.
     private val siteIcons = intArrayOf(
         0x203B, 0x2042, 0x205C, 0x2182, 0x25ED, 0x2600, 0x2601, 0x2604, 0x2605, 0x2606,
         0x265C, 0x265E, 0x2690, 0x2691, 0x2693, 0x2698, 0x2699, 0x26F0, 0x270E, 0x2728,
