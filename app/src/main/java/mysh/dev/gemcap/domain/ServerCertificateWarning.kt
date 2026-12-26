@@ -21,5 +21,6 @@ data class ServerCertificateWarning(
 
 data class ServerCertificateInterstitial(
     val warning: ServerCertificateWarning,
-    val pendingUrl: String
+    val pendingUrl: String,
+    internal val clientIdentityAlias: String? = null
 )

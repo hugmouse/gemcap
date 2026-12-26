@@ -35,21 +35,10 @@ class CertificateManager(
     private val getPanelState: () -> PanelState,
     private val updatePanelState: (PanelState) -> Unit,
     private val onError: (GeminiError) -> Unit,
-    private val onCertificateSelected: ((url: String) -> Unit)? = null
+    private val onCertificateSelected: ((url: String, alias: String) -> Unit)? = null
 ) {
     var certificateState by mutableStateOf(CertificateState())
         private set
-
-    var pendingCertAlias: String? = null
-        private set
-
-    fun setPendingCertAlias(alias: String?) {
-        pendingCertAlias = alias
-    }
-
-    fun clearPendingCertAlias() {
-        pendingCertAlias = null
-    }
 
     fun refresh() {
         certificateState = certificateState.copy(
@@ -83,10 +72,9 @@ class CertificateManager(
     }
 
     // Certificate selection for auth
-    fun selectCertificate(certificate: ClientCertificate, url: String): String {
-        updateDialogState(getDialogState().copy(certificateRequired = null))
-        pendingCertAlias = certificate.alias
-        return url
+    fun selectCertificate(certificate: ClientCertificate, url: String) {
+        dismissCertificateRequired()
+        onCertificateSelected?.invoke(url, certificate.alias)
     }
 
     fun showCertificateRequired(statusCode: Int, meta: String, url: String) {
@@ -142,9 +130,7 @@ class CertificateManager(
                 if (hasPendingCertRequired) {
                     val certReqState = getDialogState().certificateRequired
                     if (certReqState != null) {
-                        updateDialogState(getDialogState().copy(certificateRequired = null))
-                        pendingCertAlias = newCert.alias
-                        onCertificateSelected?.invoke(certReqState.url)
+                        selectCertificate(newCert, certReqState.url)
                     }
                 }
             } catch (e: Exception) {

@@ -180,13 +180,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 tab.error = error
             }
         },
-        onCertificateSelected = { url ->
+        onCertificateSelected = { url, alias ->
             activeTab?.updateUrl(url)
-            loadPage(addToHistory = true)
+            loadPageRequest(addToHistory = true, identity = RequestIdentity(alias))
         }
     )
 
-    private var pendingInputCertAlias: String? = null
+    private data class RequestIdentity(val alias: String?)
+
+    private var pendingInputIdentity: RequestIdentity? = null
 
     // Expose manager states
     val tabs get() = tabManager.tabs
@@ -223,7 +225,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         data class InputRequired(
             val promptText: String,
             val targetUrl: String,
-            val isSensitive: Boolean
+            val isSensitive: Boolean,
+            val identity: RequestIdentity
         ) : FetchResult()
 
         data class CertificateWarning(val interstitial: ServerCertificateInterstitial) : FetchResult()
@@ -391,17 +394,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val targetUrl = prompt.targetUrl
         val newUrl = GeminiUri.buildInputUrl(targetUrl, userInput)
 
-        pendingInputCertAlias?.let { alias ->
-            certificateManager.setPendingCertAlias(alias)
-        }
-        pendingInputCertAlias = null
+        val identity = pendingInputIdentity
+        pendingInputIdentity = null
 
-        activeTab?.updateUrl(newUrl)
-        loadPage(addToHistory = true)
+        if (prompt.isSensitive) {
+            activeTab?.updateUrl(targetUrl)
+            loadPageRequest(forceReload = true, sensitiveUrl = newUrl, identity = identity)
+        } else {
+            activeTab?.updateUrl(newUrl)
+            loadPageRequest(addToHistory = true, identity = identity)
+        }
     }
 
     fun dismissInputPrompt() {
-        pendingInputCertAlias = null
+        pendingInputIdentity = null
         dialogManager.dismissInputPrompt()
     }
 
@@ -416,7 +422,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun proceedCertificateWarning(tabId: String, interstitial: ServerCertificateInterstitial) {
         currentWarningTab(tabId, interstitial) ?: return
         client.allowCertificateException(interstitial.warning)
-        loadPage(addToHistory = false, forceReload = true)
+        loadPageRequest(forceReload = true, identity = RequestIdentity(interstitial.clientIdentityAlias))
     }
 
     fun leaveCertificateWarning(tabId: String, interstitial: ServerCertificateInterstitial) {
@@ -508,20 +514,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun fetchWithRedirects(
         initialUrl: String,
         maxRedirects: Int = 5,
-        certAlias: String? = null
+        certAlias: String? = null,
+        sensitiveReturnUrl: String? = null
     ): FetchResult {
         return followRedirects(
             initialUrl = initialUrl,
             certAlias = certAlias,
             maxRedirects = maxRedirects,
-            mapResult = { fetchResult, currentUrl ->
+            sensitive = sensitiveReturnUrl != null,
+            mapResult = { fetchResult, currentUrl, currentAlias ->
+                val publicUrl = sensitiveReturnUrl ?: currentUrl
                 when (fetchResult) {
                     is GeminiFetchResult.Error -> {
                         RedirectLoopResult.Complete(
                             FetchResult.Error(
                                 GeminiError(
                                     statusCode = 0,
-                                    message = fetchResult.exception.message ?: "Connection error",
+                                    message = if (sensitiveReturnUrl != null) "Sensitive request failed"
+                                    else fetchResult.exception.message ?: "Connection error",
                                     isTemporary = true,
                                     canRetry = true
                                 )
@@ -530,14 +540,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     is GeminiFetchResult.CertificateWarning ->
-                        RedirectLoopResult.Complete(FetchResult.CertificateWarning(fetchResult.interstitial))
+                        RedirectLoopResult.Complete(
+                            FetchResult.CertificateWarning(
+                                if (sensitiveReturnUrl != null) fetchResult.interstitial.copy(pendingUrl = publicUrl)
+                                else fetchResult.interstitial
+                            )
+                        )
 
                     is GeminiFetchResult.CertificateRequired -> {
                         RedirectLoopResult.Complete(
                             FetchResult.CertificateRequired(
                                 statusCode = fetchResult.statusCode,
-                                meta = fetchResult.meta,
-                                url = fetchResult.url
+                                meta = if (sensitiveReturnUrl != null) "Client certificate required" else fetchResult.meta,
+                                url = sensitiveReturnUrl ?: fetchResult.url
                             )
                         )
                     }
@@ -548,9 +563,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             in 10..19 -> {
                                 RedirectLoopResult.Complete(
                                     FetchResult.InputRequired(
-                                        promptText = response.meta,
-                                        targetUrl = currentUrl,
-                                        isSensitive = response.status == 11
+                                        promptText = if (sensitiveReturnUrl != null) "" else response.meta,
+                                        targetUrl = publicUrl,
+                                        isSensitive = sensitiveReturnUrl != null || response.status == 11,
+                                        identity = RequestIdentity(currentAlias)
                                     )
                                 )
                             }
@@ -564,7 +580,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
                             44 -> {
                                 RedirectLoopResult.Complete(
-                                    FetchResult.SlowDown(meta = response.meta, url = currentUrl)
+                                    FetchResult.SlowDown(
+                                        meta = if (sensitiveReturnUrl != null) "" else response.meta,
+                                        url = publicUrl
+                                    )
                                 )
                             }
 
@@ -573,7 +592,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                     FetchResult.Error(
                                         GeminiError(
                                             statusCode = response.status,
-                                            message = response.meta,
+                                            message = if (sensitiveReturnUrl != null) "Sensitive request failed" else response.meta,
                                             isTemporary = true,
                                             canRetry = true
                                         )
@@ -586,7 +605,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                     FetchResult.Error(
                                         GeminiError(
                                             statusCode = response.status,
-                                            message = response.meta,
+                                            message = if (sensitiveReturnUrl != null) "Sensitive request failed" else response.meta,
                                             isTemporary = false,
                                             canRetry = false
                                         )
@@ -595,11 +614,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             }
 
                             in 20..29 -> {
-                                dialogManager.clearBackoff(currentUrl)
+                                dialogManager.clearBackoff(publicUrl)
                                 RedirectLoopResult.Complete(
                                     FetchResult.Success(
                                         response,
-                                        currentUrl,
+                                        publicUrl,
                                         fetchResult.serverCertInfo
                                     )
                                 )
@@ -610,7 +629,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                     FetchResult.Error(
                                         GeminiError(
                                             statusCode = response.status,
-                                            message = response.meta.ifBlank { "Unknown status code" },
+                                            message = if (sensitiveReturnUrl != null) "Sensitive request failed"
+                                                else response.meta.ifBlank { "Unknown status code" },
                                             isTemporary = true,
                                             canRetry = true
                                         )
@@ -648,7 +668,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         result: FetchResult.Success,
         tab: TabState,
         targetUrl: String,
-        addToHistory: Boolean
+        addToHistory: Boolean,
+        sensitive: Boolean
     ) {
         dismissSearchForPageReplacement(tab)
         val response = result.response
@@ -662,16 +683,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         tab.capsuleIdentity = CapsuleIdentityGenerator.fromUrl(finalUrl)
 
-        if (response.status !in 20..29) {
-            tab.error = GeminiError(
-                statusCode = response.status,
-                message = response.meta,
-                isTemporary = true,
-                canRetry = true
-            )
-            return
-        }
-
         val mimeType = response.meta.lowercase().split(";").first().trim()
         when {
             mimeType.startsWith("image/") -> handleImageResponse(response, tab, finalUrl, mimeType)
@@ -682,6 +693,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         tab.updateDisplayedUrl(finalUrl, result.serverCertInfo)
+        if (sensitive) return
+
         tab.cachePage(
             finalUrl, tab.content, tab.rawBody, tab.title, tab.capsuleIdentity, result.serverCertInfo
         )
@@ -778,6 +791,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         addToHistory: Boolean = false,
         forceReload: Boolean = false,
         resetAddressDraft: Boolean = true
+    ) = loadPageRequest(addToHistory, forceReload, resetAddressDraft)
+
+    private fun loadPageRequest(
+        addToHistory: Boolean = false,
+        forceReload: Boolean = false,
+        resetAddressDraft: Boolean = true,
+        sensitiveUrl: String? = null,
+        identity: RequestIdentity? = null
     ) {
         val currentTab = activeTab ?: return
         if (resetAddressDraft) {
@@ -888,22 +909,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
             try {
                 val uri = URI(targetUrl)
-                val autoSelectedCert = certificateManager.pendingCertAlias
-                    ?: certificateManager.findBestMatch(uri.host ?: "", uri.path ?: "/")
-                certificateManager.clearPendingCertAlias()
-
-                val result = fetchWithRedirects(targetUrl, certAlias = autoSelectedCert)
+                val selectedAlias = if (identity != null) identity.alias else {
+                    certificateManager.findBestMatch(uri.host ?: "", uri.path.ifEmpty { "/" })
+                }
+                val result = fetchWithRedirects(
+                    sensitiveUrl ?: targetUrl,
+                    certAlias = selectedAlias,
+                    sensitiveReturnUrl = targetUrl.takeIf { sensitiveUrl != null }
+                )
 
                 // Check if this job was cancelled while fetching
                 ensureActive()
 
                 when (result) {
                     is FetchResult.Success -> handleSuccess(
-                        result, currentTab, targetUrl, addToHistory
+                        result, currentTab, targetUrl, addToHistory, sensitive = sensitiveUrl != null
                     )
 
                     is FetchResult.InputRequired -> {
-                        pendingInputCertAlias = autoSelectedCert
+                        pendingInputIdentity = result.identity
                         dialogManager.showInputPrompt(
                             result.promptText, result.targetUrl, result.isSensitive
                         )
@@ -930,7 +954,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     is FetchResult.SlowDown -> dialogManager.showBackoff(result.url, result.meta)
                     is FetchResult.Error -> {
                         val shouldOfferIdentity = result.error.statusCode == 51 &&
-                                autoSelectedCert == null &&
+                                selectedAlias == null &&
                                 certificateManager.hasActiveCertificates()
                         if (shouldOfferIdentity) {
                             certificateManager.showCertificateRequired(
@@ -950,12 +974,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 handleLoadError(
                     currentTab, targetUrl, GeminiError(
                         statusCode = 0,
-                        message = e.message ?: "Unknown Error",
+                        message = if (sensitiveUrl != null) "Sensitive request failed" else e.message ?: "Unknown Error",
                         isTemporary = true,
                         canRetry = true
                     )
                 )
-                Log.e("BrowserViewModel", "Failed to load page: ${currentTab.url}", e)
+                if (sensitiveUrl == null) Log.e("BrowserViewModel", "Failed to load page: ${currentTab.url}", e)
             } finally {
                 // Only update state if this is still the active job for this tab
                 if (loadingJobs[tabId] == coroutineContext[Job]) {
@@ -983,6 +1007,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
             val isGemini = scheme == null || scheme == "gemini"
             if (requiresInput && isGemini) {
+                pendingInputIdentity = null
                 dialogManager.showInputPrompt(
                     promptText = "Input required",
                     targetUrl = resolvedUrl,
@@ -1107,8 +1132,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun selectCertificate(certificate: ClientCertificate) {
         val state = dialogManager.getState().certificateRequired ?: return
         certificateManager.selectCertificate(certificate, state.url)
-        activeTab?.updateUrl(state.url)
-        loadPage(addToHistory = true)
     }
 
     fun showCertificateGenerationDialog() = certificateManager.showGenerationDialog()
@@ -1638,7 +1661,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             maxRedirects = maxRedirects,
             onProgress = onProgress,
             outputFile = outputFile,
-            mapResult = { result, _ ->
+            mapResult = { result, _, _ ->
                 when (result) {
                     is GeminiFetchResult.Success -> {
                         val response = result.response
@@ -1743,41 +1766,53 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         maxRedirects: Int,
         onProgress: ((bytesRead: Long) -> Unit)? = null,
         outputFile: File? = null,
-        mapResult: (result: GeminiFetchResult, currentUrl: String) -> RedirectLoopResult<T>,
+        sensitive: Boolean = false,
+        mapResult: (result: GeminiFetchResult, currentUrl: String, currentAlias: String?) -> RedirectLoopResult<T>,
         onInvalidRedirect: (statusCode: Int, message: String) -> T,
         onTooManyRedirects: (redirectLimit: Int) -> T
     ): T {
         var currentUrl = initialUrl
+        var currentAlias = certAlias
+        var crossedOrigin = false
         var redirectCount = 0
 
         while (redirectCount < maxRedirects) {
             val fetchResult = if (outputFile != null) {
-                client.fetchToFile(currentUrl, outputFile, certAlias, onProgress)
+                client.fetchToFile(currentUrl, outputFile, currentAlias, onProgress)
             } else {
-                client.fetch(currentUrl, certAlias, onProgress)
+                client.fetch(currentUrl, currentAlias, onProgress, sensitive = sensitive)
             }
             currentCoroutineContext().ensureActive()
 
-            when (val mapped = mapResult(fetchResult, currentUrl)) {
+            when (val mapped = mapResult(fetchResult, currentUrl, currentAlias)) {
                 is RedirectLoopResult.Complete -> return mapped.value
                 is RedirectLoopResult.Redirect -> {
                     val targetUrl = mapped.targetUrl
                     if (targetUrl.isBlank()) {
                         return onInvalidRedirect(mapped.statusCode, "Empty redirect target")
                     }
-                    currentUrl = try {
-                        URI(currentUrl).resolve(targetUrl).toString()
+                    val currentUri = URI(currentUrl)
+                    val destination = try {
+                        currentUri.resolve(URI(targetUrl))
                     } catch (e: URISyntaxException) {
-                        return onInvalidRedirect(
-                            mapped.statusCode,
-                            "Invalid redirect target: ${e.message ?: targetUrl}"
-                        )
-                    } catch (e: IllegalArgumentException) {
-                        return onInvalidRedirect(
-                            mapped.statusCode,
-                            "Invalid redirect target: ${e.message ?: targetUrl}"
-                        )
+                        val message = if (sensitive) "Invalid redirect target"
+                            else "Invalid redirect target: ${e.message}"
+                        return onInvalidRedirect(mapped.statusCode, message)
                     }
+                    if (!destination.scheme.equals("gemini", ignoreCase = true) || destination.host == null) {
+                        return onInvalidRedirect(mapped.statusCode, "Redirect destination must be a Gemini URL")
+                    }
+                    crossedOrigin = crossedOrigin || !GeminiUri.sameOrigin(currentUri, destination)
+                    if (sensitive && crossedOrigin) {
+                        return onInvalidRedirect(mapped.statusCode, "Sensitive requests cannot redirect to another origin")
+                    }
+                    // A cross-origin redirect proceeds anonymously. The destination can ask
+                    // the user to select an identity through the normal certificate picker.
+                    currentAlias = currentAlias?.takeUnless { crossedOrigin }?.let {
+                        if (currentUri.rawPath.ifEmpty { "/" } == destination.rawPath.ifEmpty { "/" }) it
+                        else certificateManager.findBestMatch(destination.host, destination.path.ifEmpty { "/" })
+                    }
+                    currentUrl = destination.toString()
                     redirectCount++
                 }
             }

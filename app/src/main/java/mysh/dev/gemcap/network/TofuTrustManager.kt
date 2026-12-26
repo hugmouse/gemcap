@@ -34,7 +34,7 @@ sealed class TofuResult {
 class TofuTrustManager(
     private val context: Context,
     private val consoleLogger: ConsoleLogger = ConsoleLogger.NoOp
-) : X509TrustManager {
+) {
 
     private val sharedPreferences = context.getSharedPreferences("tofu_certs", Context.MODE_PRIVATE)
 
@@ -51,24 +51,27 @@ class TofuTrustManager(
         }
     }
 
-    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-        throw CertificateException("Client certificate validation is not supported")
-    }
-
-    /**
-     * Accepts all certificates during TLS handshake.
-     *
-     * IMPORTANT: This intentionally does NOT enforce trust at handshake time.
-     * Callers MUST invoke [verify] after the handshake completes to enforce
-     * TOFU pinning. Failure to call [verify] leaves connections unauthenticated.
-     */
-    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-        if (chain.isNullOrEmpty()) {
-            throw IllegalArgumentException("Certificate chain is empty")
+    fun forOrigin(
+        host: String,
+        port: Int,
+        onWarning: (ServerCertificateWarning) -> Unit
+    ): X509TrustManager = object : X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+            throw CertificateException("Client certificate validation is not supported")
         }
-    }
 
-    override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+            if (chain.isNullOrEmpty()) throw CertificateException("Certificate chain is empty")
+            // Persist first-use pins only after the handshake proves possession of the key.
+            val result = verify(host, port, chain.first(), chain, savePin = false)
+            if (result is TofuResult.Warning) {
+                onWarning(result.warning)
+                throw CertificateException("Gemini server certificate warning")
+            }
+        }
+
+        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+    }
 
     /**
      * Computes SHA-256 fingerprint of the certificate's public key.
@@ -82,7 +85,7 @@ class TofuTrustManager(
     /**
      * Checks if the certificate is trusted by a system CA.
      */
-    private fun isCATrusted(chain: Array<X509Certificate>): Boolean {
+    private fun isCATrusted(chain: Array<out X509Certificate>): Boolean {
         val manager = systemTrustManager ?: return false
         return try {
             manager.checkServerTrusted(chain, "RSA")
@@ -187,7 +190,8 @@ class TofuTrustManager(
         host: String,
         port: Int = DEFAULT_GEMINI_PORT,
         cert: X509Certificate,
-        chain: Array<X509Certificate> = arrayOf(cert)
+        chain: Array<out X509Certificate> = arrayOf(cert),
+        savePin: Boolean = true
     ): TofuResult {
         val effectivePort = if (port <= 0) DEFAULT_GEMINI_PORT else port
         val trustKey = makeTrustKey(host, effectivePort)
@@ -228,8 +232,8 @@ class TofuTrustManager(
         }
 
         // Preserve the established TOFU renewal rules for certificates with no problems.
-        if (savedFingerprint == null || !storedCertStillValid || savedFingerprint != fingerprint ||
-            cert.notAfter.time > savedExpiry
+        if (savePin && (savedFingerprint == null || !storedCertStillValid ||
+                savedFingerprint != fingerprint || cert.notAfter.time > savedExpiry)
         ) {
             // A valid renewal using the same public key extends its pin lifetime.
             // Keep the longer stored lifetime if an older certificate is served again.

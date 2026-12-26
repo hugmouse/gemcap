@@ -30,6 +30,13 @@ object GeminiUri {
             DEFAULT_PORT
         }
     }
+    fun sameOrigin(first: URI, second: URI): Boolean =
+        first.scheme.equals("gemini", ignoreCase = true) &&
+            second.scheme.equals("gemini", ignoreCase = true) &&
+            first.host != null && first.host.equals(second.host, ignoreCase = true) &&
+            (if (first.port == -1) DEFAULT_PORT else first.port) ==
+            (if (second.port == -1) DEFAULT_PORT else second.port)
+
     // TODO: building URIs this way feels fragile, needs testing before
     // pushing into google app store
 
@@ -40,13 +47,7 @@ object GeminiUri {
         }
 
         val uri = URI(targetUrl)
-        val baseUrl = URI(
-            uri.scheme,
-            uri.rawAuthority,
-            uri.rawPath,
-            null,
-            null
-        ).toASCIIString()
+        val baseUrl = targetUrl.substringBefore('#').substringBefore('?')
         val fragment = uri.rawFragment?.let { "#$it" }.orEmpty()
         return "$baseUrl?$encodedInput$fragment"
     }

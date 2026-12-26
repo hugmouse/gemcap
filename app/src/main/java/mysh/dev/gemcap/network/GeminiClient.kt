@@ -77,19 +77,15 @@ class GeminiClient(
         require(maxResponseBodyBytes > 0) { "maxResponseBodyBytes must be > 0" }
     }
 
-    private fun createSslContext(certAlias: String?): SSLContext {
+    private fun createSslContext(certAlias: String?, trustManager: TrustManager): SSLContext {
         val keyManager = SelectiveKeyManager(identityStorage, certAlias)
         return SSLContext.getInstance("TLS").apply {
             init(
                 arrayOf<KeyManager>(keyManager),
-                arrayOf<TrustManager>(tofuTrustManager),
+                arrayOf(trustManager),
                 SecureRandom()
             )
         }
-    }
-
-    private fun getSocketFactory(certAlias: String?): javax.net.ssl.SSLSocketFactory {
-        return createSslContext(certAlias).socketFactory
     }
 
     /**
@@ -101,10 +97,11 @@ class GeminiClient(
     suspend fun fetch(
         url: String,
         certAlias: String? = null,
-        onProgress: ((bytesRead: Long) -> Unit)? = null
+        onProgress: ((bytesRead: Long) -> Unit)? = null,
+        sensitive: Boolean = false
     ): GeminiFetchResult =
         withContext(Dispatchers.IO) {
-            fetchWithRetry(url, certAlias, onProgress)
+            fetchWithRetry(url, certAlias, onProgress, sensitive = sensitive)
         }
 
     /**
@@ -141,17 +138,18 @@ class GeminiClient(
         url: String,
         certAlias: String?,
         onProgress: ((bytesRead: Long) -> Unit)? = null,
-        outputFile: File? = null
+        outputFile: File? = null,
+        sensitive: Boolean = false
     ): GeminiFetchResult {
         var lastError: GeminiFetchResult.Error? = null
         for (attempt in 1..MAX_SSL_RETRIES) {
-            val result = fetchInternal(url, getSocketFactory(certAlias), onProgress, outputFile)
+            val result = fetchInternal(url, certAlias, onProgress, outputFile, sensitive)
             val sslException = (result as? GeminiFetchResult.Error)?.exception as? SSLException
             if (sslException == null || !isTransientSslException(sslException)) {
                 return result
             }
             lastError = result
-            Log.w(
+            if (!sensitive) Log.w(
                 TAG,
                 "Transient SSL error on attempt $attempt/$MAX_SSL_RETRIES for $url: ${sslException.message}"
             )
@@ -167,9 +165,10 @@ class GeminiClient(
     @Suppress("TooGenericExceptionCaught")
     private suspend fun fetchInternal(
         url: String,
-        socketFactory: javax.net.ssl.SSLSocketFactory,
+        certAlias: String?,
         onProgress: ((bytesRead: Long) -> Unit)? = null,
-        outputFile: File? = null
+        outputFile: File? = null,
+        sensitive: Boolean = false
     ): GeminiFetchResult {
         // Normalize and validate URL per Gemini spec
         val normalizedUrl = try {
@@ -183,20 +182,25 @@ class GeminiClient(
             IllegalArgumentException("Invalid Host")
         )
         val port = if (uri.port != -1) uri.port else 1965
-        Log.d(
-            TAG,
-            "Fetch start url=$url normalized=$normalizedUrl host=$host port=$port path=${uri.path} query=${uri.query}"
-        )
-        consoleLogger.log(
-            ConsoleCategory.NETWORK,
-            ConsoleLevel.INFO,
-            "\u2192 $normalizedUrl"
-        )
+        if (!sensitive) {
+            Log.d(
+                TAG,
+                "Fetch start url=$normalizedUrl"
+            )
+            consoleLogger.log(
+                ConsoleCategory.NETWORK,
+                ConsoleLevel.INFO,
+                "\u2192 $normalizedUrl"
+            )
+        }
 
         // Each attempt owns a fresh socket and TLS context. Cancellation must
         // close pending I/O immediately, including when a server is restarting.
         var phase = "opening socket"
+        var handshakeWarning: ServerCertificateWarning? = null
         return try {
+            val trustManager = tofuTrustManager.forOrigin(host, port) { handshakeWarning = it }
+            val socketFactory = createSslContext(certAlias, trustManager).socketFactory
             withCancellableSocket { rawSocket ->
                 Log.d(TAG, "Connecting to $host:$port...")
                 phase = "DNS resolution"
@@ -249,7 +253,7 @@ class GeminiClient(
                     val tofuResult = tofuTrustManager.verify(host, port, serverCert, certChain)
                     if (tofuResult is TofuResult.Warning) {
                         return@withCancellableSocket GeminiFetchResult.CertificateWarning(
-                            ServerCertificateInterstitial(tofuResult.warning, normalizedUrl)
+                            ServerCertificateInterstitial(tofuResult.warning, normalizedUrl, certAlias)
                         )
                     }
 
@@ -267,17 +271,19 @@ class GeminiClient(
                     } else {
                         parseResponse(inputStream, onProgress)
                     }
-                    Log.d(TAG, "Fetch response status=${response.status} meta='${response.meta}'")
-                    consoleLogger.log(
-                        ConsoleCategory.NETWORK,
-                        ConsoleLevel.INFO,
-                        "\u2190 ${response.status} ${response.meta}",
-                        detail = "URL: $normalizedUrl\nSize: ${response.body?.size ?: 0} bytes"
-                    )
+                    if (!sensitive) {
+                        Log.d(TAG, "Fetch response status=${response.status} meta='${response.meta}'")
+                        consoleLogger.log(
+                            ConsoleCategory.NETWORK,
+                            ConsoleLevel.INFO,
+                            "\u2190 ${response.status} ${response.meta}",
+                            detail = "URL: $normalizedUrl\nSize: ${response.body?.size ?: 0} bytes"
+                        )
+                    }
 
                     // Handle client certificate required responses
                     if (response.status in 60..62) {
-                        Log.d(TAG, "Client cert required status=${response.status} url=$normalizedUrl")
+                        if (!sensitive) Log.d(TAG, "Client cert required status=${response.status} url=$normalizedUrl")
                         return@withCancellableSocket GeminiFetchResult.CertificateRequired(
                             statusCode = response.status,
                             meta = response.meta,
@@ -308,6 +314,7 @@ class GeminiClient(
         } catch (e: SocketTimeoutException) {
             currentCoroutineContext().ensureActive()
             val timeout = SocketTimeoutException("Connection timed out during $phase").apply { initCause(e) }
+            if (sensitive) return GeminiFetchResult.Error(SocketTimeoutException(timeout.message))
             Log.e(TAG, "Timeout during $phase for $host:$port", e)
             consoleLogger.log(
                 ConsoleCategory.ERROR,
@@ -319,6 +326,12 @@ class GeminiClient(
         } catch (e: Exception) {
             // Cancellation can close a blocking socket with SocketException or SSLException.
             currentCoroutineContext().ensureActive()
+            handshakeWarning?.let { warning ->
+                return GeminiFetchResult.CertificateWarning(
+                    ServerCertificateInterstitial(warning, normalizedUrl, certAlias)
+                )
+            }
+            if (sensitive) return GeminiFetchResult.Error(e)
             Log.e(TAG, "Failed during $phase for $host:$port", e)
             consoleLogger.log(
                 ConsoleCategory.ERROR,
@@ -485,22 +498,15 @@ class GeminiClient(
     private fun normalizeUrl(url: String): String {
         val uri = URI(url)
 
-        // Strip fragment (everything after #)
-        val pathWithoutFragment = uri.path ?: ""
-
-        // Add trailing slash for empty paths per Gemini spec
-        val normalizedPath = pathWithoutFragment.ifEmpty { "/" }
-
-        // Rebuild URI without fragment
-        val normalized = URI(
-            uri.scheme,
-            uri.userInfo,
-            uri.host,
-            uri.port,
-            normalizedPath,
-            uri.query,
-            null // No fragment
-        ).toString()
+        require(uri.scheme.equals("gemini", ignoreCase = true) && uri.host != null) {
+            "Expected a Gemini URL with a hostname"
+        }
+        // Keep escaped query and path bytes intact on the wire.
+        val normalized = URI(buildString {
+            append("gemini://").append(uri.rawAuthority)
+            append(uri.rawPath.ifEmpty { "/" })
+            uri.rawQuery?.let { append('?').append(it) }
+        }).toASCIIString()
 
         // Validate length
         val bytes = normalized.toByteArray(Charsets.UTF_8)
