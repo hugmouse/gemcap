@@ -188,6 +188,19 @@ class CertificateManager(
                         stillPending.originTabId == effectiveTabId &&
                         stillPending.requestGeneration == effectiveGeneration
                     ) {
+                        // Record the new identity for the requesting origin
+                        // so repeat visits auto-present instead of reopening
+                        // the picker for the cert just generated for it.
+                        certRepository.addUsage(
+                            newCert.alias,
+                            IdentityUsage(
+                                host = pendingAtStart.host,
+                                type = UsageType.DOMAIN,
+                                path = "/",
+                                port = pendingAtStart.port
+                            )
+                        )
+                        refresh()
                         selectCertificate(
                             newCert, pendingAtStart.url, effectiveTabId, effectiveGeneration,
                             pendingAtStart.historyVisitId,
