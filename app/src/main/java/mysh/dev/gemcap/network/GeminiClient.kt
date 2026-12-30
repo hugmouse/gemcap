@@ -341,11 +341,12 @@ class GeminiClient(
 
         // Each attempt owns a fresh socket and TLS context. Cancellation must
         // close pending I/O immediately, including when a server is restarting.
-        var phase = "opening socket"
+        var phase = "initializing TLS"
         var handshakeWarning: ServerCertificateWarning? = null
         return try {
             val trustManager = tofuTrustManager.forOrigin(host, port) { handshakeWarning = it }
             val socketFactory = createSslContext(certAlias, trustManager).socketFactory
+            phase = "opening socket"
             withCancellableSocket { rawSocket ->
                 Log.d(TAG, "Connecting to $host:$port...")
                 phase = "DNS resolution"

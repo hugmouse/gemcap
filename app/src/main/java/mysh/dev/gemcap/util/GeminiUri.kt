@@ -66,6 +66,12 @@ object GeminiUri {
         require("gemini".equals(uri.scheme, ignoreCase = true) && uri.host != null) {
             "Expected a Gemini URL with a hostname"
         }
+        // Gemini has no userinfo; credentials would leak into the request
+        // line, address bar and history if carried through rawAuthority.
+        require(uri.userInfo == null) { "Expected a Gemini URL without userinfo" }
+        // URI parses out-of-range ports without complaint (e.g. :99999);
+        // reject here instead of failing as a retryable connection error.
+        require(uri.port == -1 || uri.port in 1..65535) { "Expected a Gemini URL with a valid port" }
         // Keep escaped query and path bytes intact on the wire.
         return URI(buildString {
             append("gemini://").append(uri.rawAuthority)

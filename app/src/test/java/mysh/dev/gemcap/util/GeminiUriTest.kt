@@ -174,6 +174,23 @@ class GeminiUriTest {
         )
     }
 
+    @Test
+    fun normalizeRejectsOutOfRangePorts() {
+        assertNormalizeThrows("gemini://example.com:99999/p1")
+        assertNormalizeThrows("gemini://example.com:65536/p1")
+        assertNormalizeThrows("gemini://example.com:0/p1")
+        assertEquals(
+            "gemini://example.com:65535/p1",
+            GeminiUri.normalizeGeminiUrl("gemini://example.com:65535/p1")
+        )
+    }
+
+    @Test
+    fun normalizeRejectsUserinfo() {
+        assertNormalizeThrows("gemini://user:pass@example.com/p1")
+        assertNormalizeThrows("gemini://user@example.com/p1")
+    }
+
     private fun assertNormalizeThrows(url: String) {
         try {
             GeminiUri.normalizeGeminiUrl(url)
