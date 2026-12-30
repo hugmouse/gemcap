@@ -36,8 +36,10 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -48,9 +50,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -89,6 +93,7 @@ fun CertificateManagementScreen(
     // Persist only the alias string so recreation between picker launch and result
     // does not drop the pending export; the certificate is looked up by alias on return.
     var pendingExportAlias by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<ClientCertificate?>(null) }
     val latestCertificates = rememberUpdatedState(certificates)
     val latestOnExport = rememberUpdatedState(onExport)
     val exportDocumentLauncher = rememberLauncherForActivityResult(
@@ -197,7 +202,14 @@ fun CertificateManagementScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
+                    // Bottom clears both stacked FABs (56dp + 8dp + 56dp) plus
+                    // Scaffold's 16dp FAB spacing, so the last card scrolls clear.
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        top = 16.dp,
+                        end = 16.dp,
+                        bottom = 136.dp
+                    ),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(certificates, key = { it.alias }) { certificate ->
@@ -210,7 +222,7 @@ fun CertificateManagementScreen(
                                     !certificate.isActive
                                 )
                             },
-                            onDelete = { onDelete(certificate.alias) },
+                            onDelete = { pendingDelete = certificate },
                             onExport = onExport?.let {
                                 {
                                     pendingExportAlias = certificate.alias
@@ -224,6 +236,38 @@ fun CertificateManagementScreen(
                 }
             }
         }
+    }
+
+    pendingDelete?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete identity?") },
+            text = {
+                Text(
+                    "“${pending.commonName}” will be deleted from this device. " +
+                        "Its private key cannot be recovered — export the identity " +
+                        "as a PEM first if you still need access to this account."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        onDelete(pending.alias)
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

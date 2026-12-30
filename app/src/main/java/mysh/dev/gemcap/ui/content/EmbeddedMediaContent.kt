@@ -667,9 +667,26 @@ private fun LoadedAudioMediaCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        SeekBackButton(player, modifier = Modifier.size(48.dp))
+                        // Media3's default labels pass no format arg to its
+                        // "%d seconds" plurals; supply the amount the button
+                        // actually seeks by (its state tracks the player increment).
+                        SeekBackButton(
+                            player,
+                            modifier = Modifier.size(48.dp),
+                            contentDescription = {
+                                val seconds = seekBackAmountMs / 1000
+                                if (seconds == 1L) "Skip back 1 second" else "Skip back $seconds seconds"
+                            }
+                        )
                         PlayPauseButton(player, modifier = Modifier.size(48.dp))
-                        SeekForwardButton(player, modifier = Modifier.size(48.dp))
+                        SeekForwardButton(
+                            player,
+                            modifier = Modifier.size(48.dp),
+                            contentDescription = {
+                                val seconds = seekForwardAmountMs / 1000
+                                if (seconds == 1L) "Skip forward 1 second" else "Skip forward $seconds seconds"
+                            }
+                        )
                         PlayerPositionDurationText(
                             snapshot = snapshot,
                             modifier = Modifier.weight(1f),

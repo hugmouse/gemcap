@@ -120,9 +120,16 @@ fun FullscreenVideoDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // Media3's default labels pass no format arg to its
+                    // "%d seconds" plurals; supply the amount the button
+                    // actually seeks by (its state tracks the player increment).
                     SeekBackButton(
                         player,
                         modifier = Modifier.size(48.dp),
+                        contentDescription = {
+                            val seconds = seekBackAmountMs / 1000
+                            if (seconds == 1L) "Skip back 1 second" else "Skip back $seconds seconds"
+                        },
                         tint = Color.White
                     )
                     PlayPauseButton(
@@ -133,6 +140,10 @@ fun FullscreenVideoDialog(
                     SeekForwardButton(
                         player,
                         modifier = Modifier.size(48.dp),
+                        contentDescription = {
+                            val seconds = seekForwardAmountMs / 1000
+                            if (seconds == 1L) "Skip forward 1 second" else "Skip forward $seconds seconds"
+                        },
                         tint = Color.White
                     )
                     Box(modifier = Modifier.weight(1f)) {
