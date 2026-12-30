@@ -643,7 +643,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
      * Cancelled prompt/cert navigation: the user never leaves the displayed
      * page, so that page becomes current again instead of leaving the address
      * bar and historyIndex on the never-displayed prompt/cert target.
-     * - Always restore tab.url to displayedUrl (address bar matches content).
+     * - Always restore tab.url to displayedUrl (address bar matches content),
+     *   plus the displayed page's server-cert info from its cached page (the
+     *   cancelled load cleared it, which would otherwise gray out the lock).
      * - Fresh navigation eagerly created the current visit for the target:
      *   drop that phantom visit so Back/Forward from the displayed page behave
      *   sequentially and cannot re-fire the prompt (or resurrect it via a
@@ -706,6 +708,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         if (tab.displayedUrl.isNotBlank()) {
             tab.updateUrl(tab.displayedUrl)
+            // The cancelled load cleared the displayed page's server-cert
+            // info at load start (clearServerCertInfo), so restoring the URL
+            // alone leaves currentServerCertInfo null and the address-bar
+            // lock a gray info icon. Restore it from the cached page for the
+            // displayed URL: the PageCache.serverCertInfo that handleSuccess
+            // stored next to updateDisplayedUrl(finalUrl, result.serverCertInfo)
+            // and that applyCachedPage reapplies on a cache navigation (the
+            // same source a refresh without a network fetch recomputes from).
+            // Content/rawBody are left untouched (still the displayed page's).
+            tab.getCachedPage(tab.displayedUrl)?.serverCertInfo?.let { certInfo ->
+                tab.updateDisplayedUrl(tab.displayedUrl, certInfo)
+            }
         }
         schedulePersistTabSession()
         if (!tab.isLoading && tab.error == null && tab.content.isEmpty() && tab.rawBody == null) {
@@ -1556,7 +1570,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val uri = URI(targetUrl)
                 val selectedAlias = if (identity != null) identity.alias else {
-                    certificateManager.findBestMatch(uri.host ?: "", uri.path.ifEmpty { "/" })
+                    certificateManager.findBestMatch(
+                        uri.host ?: "",
+                        if (uri.port == -1) 1965 else uri.port,
+                        uri.path.ifEmpty { "/" }
+                    )
                 }
                 val result = fetchWithRedirects(
                     sensitiveUrl ?: targetUrl,
@@ -1649,27 +1667,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         )
                     }
                     is FetchResult.Error -> {
-                        val shouldOfferIdentity = result.error.statusCode == 51 &&
-                                selectedAlias == null &&
-                                certificateManager.hasActiveCertificates()
-                        if (shouldOfferIdentity) {
-                            promotePendingForwardSnapshot(
-                                tabId, requestGeneration, historyVisit?.visitId
-                            )
-                            certificateManager.showCertificateRequired(
-                                statusCode = 60,
-                                meta = "This resource may require a client certificate. Select an identity to try.",
-                                url = targetUrl,
-                                originTabId = currentTab.id,
-                                requestGeneration = requestGeneration,
-                                historyVisitId = historyVisit?.visitId ?: currentTab.currentHistoryVisitId(),
-                                historyCreatedNewEntry = historyVisit?.createdNewEntry ?: false,
-                                resumeAddToHistory = addToHistory
-                            )
-                        } else {
-                            discardPendingForwardSnapshot(tabId, requestGeneration)
-                            handleLoadError(currentTab, targetUrl, result.error)
-                        }
+                        // Status 51 (Not Found) is a plain error page, even when
+                        // identities exist: the user can assign an identity
+                        // explicitly via the identity button and refresh. Only
+                        // genuine 60/61/62 responses open the certificate picker
+                        // (FetchResult.CertificateRequired above).
+                        discardPendingForwardSnapshot(tabId, requestGeneration)
+                        handleLoadError(currentTab, targetUrl, result.error)
                     }
                 }
             } catch (e: CancellationException) {
@@ -2083,7 +2087,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val resolvedUrl = resolveUrl(media.url, baseDisplayedUrl)
         val certAlias = try {
             val resolvedUri = URI(resolvedUrl)
-            certificateManager.findBestMatch(resolvedUri.host ?: "", resolvedUri.path ?: "/")
+            certificateManager.findBestMatch(
+                resolvedUri.host ?: "",
+                if (resolvedUri.port == -1) 1965 else resolvedUri.port,
+                resolvedUri.path ?: "/"
+            )
         } catch (_: URISyntaxException) {
             null
         } catch (_: IllegalArgumentException) {
@@ -2583,9 +2591,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         var currentUrl = initialUrl
         var currentAlias = certAlias
         var crossedOrigin = false
+        // Counts redirect RESPONSES, independently of fetches: the initial
+        // fetch plus one fetch per redirect followed. The loop only fails
+        // when a (maxRedirects + 1)-th redirect response arrives, so exactly
+        // maxRedirects redirects still get their terminal fetch.
         var redirectCount = 0
 
-        while (redirectCount < maxRedirects) {
+        while (true) {
             val fetchResult = if (outputFile != null) {
                 client.fetchToFile(currentUrl, outputFile, currentAlias, onProgress)
             } else {
@@ -2615,19 +2627,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     if (sensitive && crossedOrigin) {
                         return onInvalidRedirect(mapped.statusCode, "Sensitive requests cannot redirect to another origin")
                     }
+                    // Count this redirect response before following it. The
+                    // (maxRedirects + 1)-th redirect response is the only one
+                    // that fails with too-many-redirects, and it is detected
+                    // here, on its arrival, without fetching its target.
+                    redirectCount++
+                    if (redirectCount > maxRedirects) {
+                        return onTooManyRedirects(maxRedirects)
+                    }
                     // A cross-origin redirect proceeds anonymously. The destination can ask
                     // the user to select an identity through the normal certificate picker.
                     currentAlias = currentAlias?.takeUnless { crossedOrigin }?.let {
                         if (currentUri.rawPath.ifEmpty { "/" } == destination.rawPath.ifEmpty { "/" }) it
-                        else certificateManager.findBestMatch(destination.host, destination.path.ifEmpty { "/" })
+                        else certificateManager.findBestMatch(
+                            destination.host,
+                            if (destination.port == -1) 1965 else destination.port,
+                            destination.path.ifEmpty { "/" }
+                        )
                     }
                     currentUrl = destination.toString()
-                    redirectCount++
                 }
             }
         }
-
-        return onTooManyRedirects(maxRedirects)
     }
 
     private fun formatEmbeddedMediaFetchError(result: GeminiFetchResult): String {

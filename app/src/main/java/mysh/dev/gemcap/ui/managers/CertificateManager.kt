@@ -57,8 +57,8 @@ class CertificateManager(
         )
     }
 
-    fun findBestMatch(host: String, path: String): String? {
-        return certRepository.findBestMatch(host, path)?.alias
+    fun findBestMatch(host: String, port: Int, path: String): String? {
+        return certRepository.findBestMatch(host, port, path)?.alias
     }
 
     fun hasActiveCertificates(): Boolean {
@@ -69,7 +69,7 @@ class CertificateManager(
     fun hasActiveIdentityForUrl(url: String): Boolean {
         val host = GeminiUri.host(url)
         if (host.isEmpty()) return false
-        return certRepository.findBestMatch(host, GeminiUri.path(url)) != null
+        return certRepository.findBestMatch(host, GeminiUri.port(url), GeminiUri.path(url)) != null
     }
 
     // Screen management
@@ -123,6 +123,7 @@ class CertificateManager(
                     url = url,
                     host = host,
                     path = path,
+                    port = GeminiUri.port(url),
                     matchingCertificates = allActiveCerts,
                     originTabId = originTabId,
                     requestGeneration = requestGeneration,
@@ -245,7 +246,8 @@ class CertificateManager(
                 identityUsage = IdentityUsageState(
                     certificate = certificate,
                     currentHost = host,
-                    currentPath = GeminiUri.path(url)
+                    currentPath = GeminiUri.path(url),
+                    currentPort = GeminiUri.port(url)
                 )
             )
         )
@@ -258,15 +260,22 @@ class CertificateManager(
     fun setUsage(alias: String, usage: IdentityUsage?) {
         val state = getDialogState().identityUsage ?: return
 
+        // Only usages for this exact origin (host + effective port) are
+        // replaced/removed: assigning on one port must not delete the same
+        // identity's assignment on another port of the same host.
         if (usage != null) {
             val currentUsagesForHost =
-                state.certificate.usages.filter { it.host == state.currentHost }
+                state.certificate.usages.filter {
+                    it.host == state.currentHost && it.port == state.currentPort
+                }
             currentUsagesForHost.forEach { existingUsage ->
                 certRepository.removeUsage(alias, existingUsage)
             }
             certRepository.addUsage(alias, usage)
         } else {
-            state.certificate.usages.filter { it.host == state.currentHost }
+            state.certificate.usages.filter {
+                it.host == state.currentHost && it.port == state.currentPort
+            }
                 .forEach { existingUsage ->
                     certRepository.removeUsage(alias, existingUsage)
                 }

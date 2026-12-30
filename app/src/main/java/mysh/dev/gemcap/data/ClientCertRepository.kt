@@ -71,7 +71,7 @@ class ClientCertRepository(context: Context) {
         val certificates = getCertificates().map { cert ->
             if (cert.alias == alias) {
                 val updatedUsages = cert.usages.filterNot {
-                    it.host == usage.host && it.path == usage.path
+                    it.host == usage.host && it.port == usage.port && it.path == usage.path
                 } + usage
                 cert.copy(usages = updatedUsages)
             } else {
@@ -87,7 +87,8 @@ class ClientCertRepository(context: Context) {
             if (cert.alias == alias) {
                 cert.copy(
                     usages = cert.usages.filterNot {
-                        it.host == usage.host && it.type == usage.type && it.path == usage.path
+                        it.host == usage.host && it.port == usage.port &&
+                            it.type == usage.type && it.path == usage.path
                     }
                 )
             } else {
@@ -123,16 +124,16 @@ class ClientCertRepository(context: Context) {
         Log.d(TAG, "Set certificate $alias active=$isActive")
     }
 
-    fun findMatchingCertificates(host: String, path: String): List<ClientCertificate> {
+    fun findMatchingCertificates(host: String, port: Int, path: String): List<ClientCertificate> {
         return getCertificates()
-            .filter { cert -> cert.matchesUrl(host, path) }
+            .filter { cert -> cert.matchesUrl(host, port, path) }
             .sortedByDescending { cert ->
-                cert.getBestMatchingUsage(host, path)?.specificity ?: 0
+                cert.getBestMatchingUsage(host, port, path)?.specificity ?: 0
             }
     }
 
-    fun findBestMatch(host: String, path: String): ClientCertificate? {
-        return findMatchingCertificates(host, path).firstOrNull()
+    fun findBestMatch(host: String, port: Int, path: String): ClientCertificate? {
+        return findMatchingCertificates(host, port, path).firstOrNull()
     }
 
     fun findByFingerprint(fingerprint: String): ClientCertificate? {
@@ -221,7 +222,10 @@ class ClientCertRepository(context: Context) {
                     IdentityUsage(
                         host = usageObj.getString("host"),
                         type = UsageType.valueOf(usageObj.getString("type")),
-                        path = usageObj.optString("path", "/")
+                        path = usageObj.optString("path", "/"),
+                        // Legacy entries have no port: default to 1965 so they
+                        // only match the default-port origin (fail-closed).
+                        port = usageObj.optInt("port", 1965)
                     )
                 }
             } else {
@@ -457,6 +461,7 @@ class ClientCertRepository(context: Context) {
                         put("host", usage.host)
                         put("type", usage.type.name)
                         put("path", usage.path)
+                        put("port", usage.port)
                     }
                     usagesArray.put(usageObj)
                 }

@@ -83,7 +83,9 @@ data class DialogState(
 data class IdentityUsageState(
     val certificate: ClientCertificate,
     val currentHost: String,
-    val currentPath: String
+    val currentPath: String,
+    // Effective port of the current page's origin (1965 = Gemini default).
+    val currentPort: Int = 1965
 )
 
 /**

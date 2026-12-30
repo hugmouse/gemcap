@@ -168,11 +168,12 @@ fun DialogOrchestrator(
     // Identity usage dialog (Lagrange-style "Use on")
     dialogState.identityUsage?.let { identityUsage ->
         val currentUsage = identityUsage.certificate.usages.find {
-            it.host == identityUsage.currentHost
+            it.host == identityUsage.currentHost && it.port == identityUsage.currentPort
         }
         IdentityUsageDialog(
             currentHost = identityUsage.currentHost,
             currentPath = identityUsage.currentPath,
+            currentPort = identityUsage.currentPort,
             currentUsage = currentUsage,
             onSelectUsage = { usage ->
                 callbacks.onSetIdentityUsage(identityUsage.certificate.alias, usage)

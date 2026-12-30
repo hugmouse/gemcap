@@ -46,6 +46,7 @@ import mysh.dev.gemcap.domain.UsageType
 fun IdentityUsageDialog(
     currentHost: String,
     currentPath: String,
+    currentPort: Int = 1965,  // Effective port of the current origin (1965 = Gemini default)
     currentUsage: IdentityUsage?,  // null means not used for this host
     onSelectUsage: (IdentityUsage?) -> Unit,  // null to remove usage
     onDismiss: () -> Unit
@@ -53,11 +54,15 @@ fun IdentityUsageDialog(
     // Determine current directory from path
     val currentDirectory = currentPath.substringBeforeLast("/", "/") + "/"
 
-    // Determine selected option
+    // Origin label: the port is shown only when it is not the Gemini default.
+    val displayHost = if (currentPort != 1965) "$currentHost:$currentPort" else currentHost
+
+    // Determine selected option. A usage recorded for a different port
+    // belongs to a different origin, so it does not count as used here.
     var selectedOption by remember {
         mutableStateOf(
             when {
-                currentUsage == null -> UsageOption.NOT_USED
+                currentUsage == null || currentUsage.port != currentPort -> UsageOption.NOT_USED
                 currentUsage.type == UsageType.DOMAIN -> UsageOption.DOMAIN
                 currentUsage.type == UsageType.DIRECTORY -> UsageOption.DIRECTORY
                 currentUsage.type == UsageType.PAGE -> UsageOption.PAGE
@@ -95,7 +100,7 @@ fun IdentityUsageDialog(
                 UsageOptionRow(
                     icon = Icons.Default.Language,
                     title = "Current Domain",
-                    subtitle = currentHost,
+                    subtitle = displayHost,
                     selected = selectedOption == UsageOption.DOMAIN,
                     onClick = { selectedOption = UsageOption.DOMAIN }
                 )
@@ -104,7 +109,7 @@ fun IdentityUsageDialog(
                 UsageOptionRow(
                     icon = Icons.Default.Folder,
                     title = "Current Directory",
-                    subtitle = "$currentHost$currentDirectory",
+                    subtitle = "$displayHost$currentDirectory",
                     selected = selectedOption == UsageOption.DIRECTORY,
                     onClick = { selectedOption = UsageOption.DIRECTORY }
                 )
@@ -113,7 +118,7 @@ fun IdentityUsageDialog(
                 UsageOptionRow(
                     icon = Icons.Default.Description,
                     title = "Current Page",
-                    subtitle = "$currentHost$currentPath",
+                    subtitle = "$displayHost$currentPath",
                     selected = selectedOption == UsageOption.PAGE,
                     onClick = { selectedOption = UsageOption.PAGE }
                 )
@@ -124,14 +129,20 @@ fun IdentityUsageDialog(
                 onClick = {
                     val newUsage = when (selectedOption) {
                         UsageOption.NOT_USED -> null
-                        UsageOption.DOMAIN -> IdentityUsage(currentHost, UsageType.DOMAIN, "/")
+                        UsageOption.DOMAIN -> IdentityUsage(
+                            currentHost, UsageType.DOMAIN, "/", port = currentPort
+                        )
+
                         UsageOption.DIRECTORY -> IdentityUsage(
                             currentHost,
                             UsageType.DIRECTORY,
-                            currentDirectory
+                            currentDirectory,
+                            port = currentPort
                         )
 
-                        UsageOption.PAGE -> IdentityUsage(currentHost, UsageType.PAGE, currentPath)
+                        UsageOption.PAGE -> IdentityUsage(
+                            currentHost, UsageType.PAGE, currentPath, port = currentPort
+                        )
                     }
                     onSelectUsage(newUsage)
                     onDismiss()

@@ -52,7 +52,10 @@ fun CertificateSelectionDialog(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Host: ${state.host}",
+                    // Same display rule as elsewhere: show the port only when
+                    // it is not the Gemini default (1965).
+                    text = if (state.port != 1965) "Host: ${state.host}:${state.port}"
+                    else "Host: ${state.host}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

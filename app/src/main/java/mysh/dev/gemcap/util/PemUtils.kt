@@ -17,6 +17,8 @@ import java.io.StringReader
 import java.io.StringWriter
 import java.security.PrivateKey
 import java.security.Provider
+import java.security.PublicKey
+import java.security.Signature
 import java.security.cert.X509Certificate
 
 private const val TAG = "PemUtils"
@@ -80,6 +82,13 @@ object PemUtils {
                 certificate == null -> PemParseResult.Error("No certificate found in PEM data")
                 privateKey == null && hasEncryptedPrivateKey -> PemParseResult.NeedsPassphrase
                 privateKey == null -> PemParseResult.Error("No private key found in PEM data")
+                // A cert paired with an unrelated key parses fine but can never
+                // complete a TLS handshake; accepting it would destroy a
+                // working identity on replace-import. Reject mismatches here,
+                // the single gate every import path funnels through.
+                !keyMatchesPublicKey(certificate.publicKey, privateKey) ->
+                    PemParseResult.Error("Certificate and private key do not match")
+
                 else -> PemParseResult.Success(certificate = certificate, privateKey = privateKey)
             }
         } catch (e: Exception) {
@@ -93,6 +102,37 @@ object PemUtils {
             } else {
                 PemParseResult.Error("Failed to parse PEM data")
             }
+        }
+    }
+
+    /**
+     * True only if [privateKey] can produce signatures verifiable with
+     * [publicKey]: sign a fixed challenge with the private key and verify it
+     * with the public key. Any failure (unknown key algorithm, no suitable
+     * [Signature] algorithm, exception, non-true verify) is a mismatch.
+     * Deliberately Log-free: it runs on the import hot path and the caller
+     * already reports the mismatch without logging key material.
+     */
+    internal fun keyMatchesPublicKey(publicKey: PublicKey, privateKey: PrivateKey): Boolean {
+        val signatureAlgorithm = when (privateKey.algorithm.uppercase()) {
+            "RSA" -> "SHA256withRSA"
+            "EC" -> "SHA256withECDSA"
+            "EDDSA", "ED25519" -> "Ed25519"
+            "DSA" -> "SHA256withDSA"
+            else -> return false
+        }
+        return try {
+            val challenge = "gemcap-identity-key-match-v1".toByteArray(Charsets.UTF_8)
+            val signer = Signature.getInstance(signatureAlgorithm)
+            signer.initSign(privateKey)
+            signer.update(challenge)
+            val signature = signer.sign()
+            val verifier = Signature.getInstance(signatureAlgorithm)
+            verifier.initVerify(publicKey)
+            verifier.update(challenge)
+            verifier.verify(signature)
+        } catch (e: Exception) {
+            false
         }
     }
 

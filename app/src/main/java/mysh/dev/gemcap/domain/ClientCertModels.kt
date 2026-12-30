@@ -21,13 +21,21 @@ enum class UsageType {
 data class IdentityUsage(
     val host: String,
     val type: UsageType,
-    val path: String = "/"  // Only relevant for DIRECTORY and PAGE types
+    val path: String = "/",  // Only relevant for DIRECTORY and PAGE types
+    // Effective port of the origin this usage was assigned on (1965 = the
+    // Gemini default port). Usages persisted before port scoping deserialize
+    // with this default, so they keep matching only the default port: a
+    // deliberate fail-closed migration (an identity stops auto-presenting on
+    // non-1965 ports until it is reassigned there).
+    val port: Int = 1965
 ) {
     /**
-     * Checks if this usage matches a given URL's host and path
+     * Checks if this usage matches a given URL's host, effective port and path.
+     * Host and port together identify the origin: the same host on a different
+     * port is a different origin and must never inherit this usage.
      */
-    fun matches(urlHost: String, urlPath: String): Boolean {
-        if (host != urlHost) return false
+    fun matches(urlHost: String, urlPort: Int, urlPath: String): Boolean {
+        if (host != urlHost || port != urlPort) return false
         return when (type) {
             UsageType.DOMAIN -> true
             UsageType.DIRECTORY -> urlPath.startsWith(path) || urlPath == path.trimEnd('/')
@@ -50,10 +58,15 @@ data class IdentityUsage(
     /**
      * For labels
      */
-    fun toDisplayString(): String = when (type) {
-        UsageType.DOMAIN -> host
-        UsageType.DIRECTORY -> "$host$path"
-        UsageType.PAGE -> "$host$path"
+    fun toDisplayString(): String {
+        // The port is shown only when it is not the Gemini default (1965),
+        // matching how URLs are conventionally displayed.
+        val hostPort = if (port != 1965) "$host:$port" else host
+        return when (type) {
+            UsageType.DOMAIN -> hostPort
+            UsageType.DIRECTORY -> "$hostPort$path"
+            UsageType.PAGE -> "$hostPort$path"
+        }
     }
 
     fun typeLabel(): String = when (type) {
@@ -81,14 +94,14 @@ data class ClientCertificate(
 ) {
     val isExpired: Boolean get() = System.currentTimeMillis() > expiresAt
 
-    fun matchesUrl(urlHost: String, urlPath: String): Boolean {
+    fun matchesUrl(urlHost: String, urlPort: Int, urlPath: String): Boolean {
         if (!isActive || isExpired) return false
-        return usages.any { it.matches(urlHost, urlPath) }
+        return usages.any { it.matches(urlHost, urlPort, urlPath) }
     }
 
-    fun getBestMatchingUsage(urlHost: String, urlPath: String): IdentityUsage? {
+    fun getBestMatchingUsage(urlHost: String, urlPort: Int, urlPath: String): IdentityUsage? {
         if (!isActive || isExpired) return null
-        return usages.filter { it.matches(urlHost, urlPath) }
+        return usages.filter { it.matches(urlHost, urlPort, urlPath) }
             .maxByOrNull { it.specificity }
     }
 }
@@ -112,7 +125,10 @@ data class CertificateRequiredState(
     // a second entry and truncating forward history.
     val historyVisitId: String? = null,
     val historyCreatedNewEntry: Boolean = false,
-    val resumeAddToHistory: Boolean = true
+    val resumeAddToHistory: Boolean = true,
+    // Effective port of the requesting URL's origin (1965 = Gemini default),
+    // carried alongside host/path so dialogs can show the full origin.
+    val port: Int = 1965
 ) {
     val title: String
         get() = when (statusCode) {
