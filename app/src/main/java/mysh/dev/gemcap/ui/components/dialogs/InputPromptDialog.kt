@@ -414,10 +414,11 @@ private fun InputPromptDialogChrome(
     // space allows; below that, the prompt-text/field column scrolls
     // while the header row stays pinned. Back dismisses via
     // BackHandler (registered after the screen/address handlers,
-    // so it wins while the sheet is up); scrim tap dismisses ONLY
+    // so it wins while the sheet is up) and scrim tap dismisses ONLY
     // when the current input is blank (typed input is never silently
-    // discarded that way; Cancel still works).
-    BackHandler { onDismiss() }
+    // discarded either way; Cancel still works). With the IME up the
+    // system consumes Back to hide the keyboard before this handler.
+    BackHandler { if (inputIsBlank) onDismiss() }
     val sheetTitle = promptState.promptText.ifBlank {
         if (promptState.isSensitive) "Sensitive input required" else "Input required"
     }
