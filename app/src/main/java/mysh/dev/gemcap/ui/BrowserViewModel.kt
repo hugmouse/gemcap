@@ -1169,9 +1169,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
      * whether manual Try Again can help. Deterministic failures (URI too
      * long, invalid address, oversize body) fail again identically, so they
      * are non-retryable (and non-temporary); everything else keeps retry.
-     * Timeouts keep GeminiClient's existing phase wording. Sensitive loads
-     * never expose host/query detail: the message is masked, while the
-     * retry decision still follows the failure kind.
+     * Timeouts keep GeminiClient's phase wording, rebuilt from that phase
+     * alone (see [sanitizedTimeoutMessage]); no raw cause text is forwarded
+     * — cause messages are used only for kind detection here. Sensitive
+     * loads never expose host/query detail: the message is masked, while
+     * the retry decision still follows the failure kind.
      */
     private fun mappedLoadError(
         exception: Exception,
@@ -1202,19 +1204,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     sensitive
                 )
                 is SocketTimeoutException -> {
-                    val message = cause.message
                     if (timeoutMessage == null) {
-                        timeoutMessage = if (message?.startsWith("Connection timed out") == true) {
-                            message
-                        } else {
-                            "Connection timed out"
-                        }
+                        timeoutMessage = sanitizedTimeoutMessage(cause.message)
                     }
                 }
                 is UnknownHostException -> {
                     if (unknownHostMessage == null) {
                         val resolvedHost = host
-                            ?: cause.message?.trim()?.takeIf { it.isNotBlank() && !it.contains(' ') }
+                            ?: sanitizedHostName(cause.message)
                         unknownHostMessage = if (resolvedHost != null) {
                             "Could not resolve $resolvedHost"
                         } else {
@@ -1248,10 +1245,54 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 chainMessages.contains("Invalid Host") ->
                 MappedLoadError("Invalid address", canRetry = false, isTemporary = false)
             chainMessages.startsWith("Connection timed out") ->
-                MappedLoadError(chainMessages.trim(), canRetry = true, isTemporary = true)
+                MappedLoadError(sanitizedTimeoutMessage(chainMessages), canRetry = true, isTemporary = true)
             else -> MappedLoadError("Connection failed", canRetry = true, isTemporary = true)
         }
         return masked(mapped, sensitive)
+    }
+
+    /**
+     * Rebuilds the timeout wording from GeminiClient's phase alone. Only
+     * the phases GeminiClient itself emits (in fetchInternal and
+     * userFacingException) survive, re-composed as a constant candidate;
+     * any other/trailing text in the raw message (cause detail appended
+     * after it, BoringSSL/socket text, URLs) is dropped, yielding the
+     * plain "Connection timed out".
+     */
+    private fun sanitizedTimeoutMessage(rawMessage: String?): String {
+        val knownPhases = listOf(
+            "opening socket",
+            "DNS resolution",
+            "TCP connection",
+            "TLS handshake",
+            "server certificate verification",
+            "sending Gemini request",
+            "reading Gemini response"
+        )
+        val message = rawMessage?.trim() ?: return "Connection timed out"
+        for (phase in knownPhases) {
+            val candidate = "Connection timed out during $phase"
+            if (message == candidate ||
+                (message.startsWith(candidate) && message[candidate.length].isWhitespace())
+            ) {
+                return candidate
+            }
+        }
+        return "Connection timed out"
+    }
+
+    /**
+     * Host name only, for the UnknownHostException message fallback (used
+     * when no URL host is available): letters/digits/dot/hyphen/underscore
+     * with at least one letter or digit, else null so callers show the
+     * generic "Could not resolve host".
+     */
+    private fun sanitizedHostName(rawMessage: String?): String? {
+        val candidate = rawMessage?.trim()
+        if (candidate.isNullOrBlank() || !candidate.any { it.isLetterOrDigit() }) return null
+        return candidate.takeIf {
+            it.all { ch -> ch.isLetterOrDigit() || ch == '.' || ch == '-' || ch == '_' }
+        }
     }
 
     private fun masked(mapped: MappedLoadError, sensitive: Boolean): MappedLoadError =
@@ -1810,6 +1851,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissMenu() {
         panelState = panelState.copy(showMenu = false)
+    }
+
+    // Tab switcher visibility is ViewModel-owned like the other panels:
+    // retained across rotation, reset on process death, so it cannot
+    // reopen over blank previews of freshly restored tabs.
+    fun showTabSwitcher() {
+        panelState = panelState.copy(showTabSwitcher = true, showMenu = false)
+    }
+
+    fun dismissTabSwitcher() {
+        panelState = panelState.copy(showTabSwitcher = false)
     }
 
     // Certificate insanity (delegation)

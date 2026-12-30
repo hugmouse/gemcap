@@ -43,29 +43,40 @@ object GeminiUri {
     // TODO: building URIs this way feels fragile, needs testing before
     // pushing into google app store
 
-    // The URL exactly as GeminiClient puts it on the wire: mirrors the
-    // private GeminiClient.normalizeUrl step for step (gemini scheme +
-    // hostname required, raw authority kept, empty path becomes "/",
-    // fragment dropped, URI.toASCIIString() expansion applied). KEEP IN
-    // SYNC with GeminiClient.normalizeUrl -- it is duplicated here because
-    // GeminiClient owns the throwing/length-checking version; this one
-    // returns null instead of throwing so UI code can fail closed.
-    fun normalizedWireUrl(url: String): String? {
-        return try {
-            val uri = URI(url)
-            if (!"gemini".equals(uri.scheme, ignoreCase = true) || uri.host == null) {
-                return null
-            }
-            // Keep escaped query and path bytes intact on the wire.
-            URI(buildString {
-                append("gemini://").append(uri.rawAuthority)
-                append(uri.rawPath?.ifEmpty { "/" } ?: "/")
-                uri.rawQuery?.let { append('?').append(it) }
-            }).toASCIIString()
-        } catch (e: Exception) {
-            null
+    /**
+     * Canonical Gemini wire normalization shared by GeminiClient and
+     * [normalizedWireUrl]: rebuilds the URL as `gemini://` + raw authority
+     * + raw path (empty becomes "/") + raw query, dropping any fragment,
+     * then expands via `URI.toASCIIString()`. Raw parts are used so escaped
+     * path/query bytes are kept intact on the wire.
+     *
+     * This is the throwing core formerly duplicated in
+     * GeminiClient.normalizeUrl. It throws URISyntaxException for a
+     * malformed [url] (or rebuilt URI) and IllegalArgumentException
+     * ("Expected a Gemini URL with a hostname") when the scheme is not
+     * `gemini` (case-insensitive) or the host is null. URI-length
+     * enforcement deliberately stays in GeminiClient.normalizeUrl (which
+     * layers UriTooLongException on this result): [normalizedWireUrl]
+     * must still return an overlong wire URL so the input dialog can
+     * report its byte length against the limit instead of treating it
+     * as invalid.
+     */
+    fun normalizeGeminiUrl(url: String): String {
+        val uri = URI(url)
+        require("gemini".equals(uri.scheme, ignoreCase = true) && uri.host != null) {
+            "Expected a Gemini URL with a hostname"
         }
+        // Keep escaped query and path bytes intact on the wire.
+        return URI(buildString {
+            append("gemini://").append(uri.rawAuthority)
+            append(uri.rawPath?.ifEmpty { "/" } ?: "/")
+            uri.rawQuery?.let { append('?').append(it) }
+        }).toASCIIString()
     }
+
+    /** [normalizeGeminiUrl] for UI code that must fail closed: null on any normalization failure. */
+    fun normalizedWireUrl(url: String): String? =
+        runCatching { normalizeGeminiUrl(url) }.getOrNull()
 
     fun buildInputUrl(targetUrl: String, userInput: String): String {
         val encodedInput = encodeQueryComponent(userInput)

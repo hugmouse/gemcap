@@ -98,7 +98,8 @@ data class PanelState(
     val showCertificateGeneration: Boolean = false,
     val showCertificateManagement: Boolean = false,
     val showIdentityMenu: Boolean = false,
-    val showConsole: Boolean = false
+    val showConsole: Boolean = false,
+    val showTabSwitcher: Boolean = false
 )
 
 /**

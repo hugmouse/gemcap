@@ -192,7 +192,9 @@ class CertificateManager(
                 onError(
                     GeminiError(
                         statusCode = 0,
-                        message = "Failed to generate identity: ${e.message}",
+                        // Constant message: raw exception text must not reach the UI
+                        // (it is already logged above); keep the tab informed only.
+                        message = "Failed to generate identity",
                         isTemporary = false,
                         canRetry = false
                     ),

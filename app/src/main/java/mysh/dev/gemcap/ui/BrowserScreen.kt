@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -77,6 +78,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -131,13 +133,10 @@ fun BrowserScreen(
 ) {
     logRecomposition { ">>> BrowserScreen (root)" }
 
-    // rememberSaveable (not remember): there is no android:configChanges, so
-    // rotation recreates the activity and a plain remember resets to false,
-    // dismissing the switcher. Saveable state survives recreation via the
-    // saved-instance-state Bundle (same pattern as the per-visit LazyListState
-    // below); the ViewModel-held PanelState panels already survive via the
-    // ViewModel, which this flag deliberately stays out of.
-    var showTabSwitcher by rememberSaveable { mutableStateOf(false) }
+    // Switcher visibility is ViewModel-owned PanelState (see
+    // BrowserViewModel.showTabSwitcher): retained across rotation, reset
+    // on process death — unlike rememberSaveable it cannot reopen over
+    // blank previews of freshly restored tabs.
     val view = LocalView.current
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
@@ -258,8 +257,22 @@ fun BrowserScreen(
     // last laid-out frame — capturing at content-list dispose would draw
     // the incoming tab/blank frame. A failed capture keeps any existing
     // preview instead of clearing it.
+    // ScreenshotUtils drawToBitmaps the full edge-to-edge window and
+    // crops topCropDp from its top. Crop exactly the chrome above the
+    // content instead of its fixed 110dp default: safeDrawing top
+    // inset + 56dp ControlBar (+ 48dp TopTabStrip when not compact).
+    // Compact chrome is only ~inset+56dp, so 110dp ate past the 16dp
+    // content padding and clipped the heading; wide chrome is
+    // ~inset+104dp, so 110dp left a toolbar sliver. Computed here in
+    // composition (safeDrawing is a @Composable read); the capture
+    // lambda below only uses the resulting plain Int.
+    val previewTopCropDp = kotlin.math.ceil(
+        WindowInsets.safeDrawing.getTop(density) / density.density
+    ).toInt() + 56 + if (isCompactMode) 0 else 48
+
     val captureActiveTabPreview: () -> Unit = {
-        val bitmap = ScreenshotUtils.captureAndCropScreenshot(view, density)
+        val topCropDp = previewTopCropDp
+        val bitmap = ScreenshotUtils.captureAndCropScreenshot(view, density, topCropDp)
         if (bitmap != null) {
             viewModel.activeTab?.previewBitmap = bitmap
         }
@@ -272,16 +285,16 @@ fun BrowserScreen(
         toolbarState = toolbarState,
         dialogsState = dialogsState,
         contentState = contentState,
-        showTabSwitcher = showTabSwitcher,
+        showTabSwitcher = viewModel.panelState.showTabSwitcher,
         onCaptureActiveTabPreview = captureActiveTabPreview,
         onShowTabSwitcher = {
             captureActiveTabPreview()
             // Hide the IME (e.g. floating suggestion pill) so it does not
             // leak over the switcher grid; clearing focus hides it.
             focusManager.clearFocus()
-            showTabSwitcher = true
+            viewModel.showTabSwitcher()
         },
-        onDismissTabSwitcher = { showTabSwitcher = false },
+        onDismissTabSwitcher = { viewModel.dismissTabSwitcher() },
         snackbarHostState = snackbarHostState,
         callbacks = callbacks,
         playerManager = viewModel.playerManager,
@@ -685,22 +698,20 @@ private fun GeminiContentList(
     // Key list state by the displayed visit, not just its URL, so two visits to
     // the same URL restore (and save) their own scroll positions independently.
     val currentVisitId = tab.displayedHistoryVisitId
-    // rememberSaveable (not remember): rotation recreates the activity with no
-    // configChanges handling, so a plain remember is dropped and restore depended
-    // solely on the visit store below having been flushed by the async
-    // snapshotFlow collector before disposal. The saver captures the live
-    // anchor into the saved-instance-state Bundle at recreation; the visit
-    // store remains the init source for fresh slots (new visit/tab) and for
-    // session restore. The key() group scopes the saveable slot per
-    // tab/visit/url, since saveable restoration does not validate inputs.
-    val listState = key(tab.id, currentVisitId, currentPageUrl) {
-        rememberSaveable(saver = LazyListState.Saver) {
-            val scrollPosition = tab.getScrollPositionForVisit(currentVisitId, currentPageUrl)
-            LazyListState(
-                firstVisibleItemIndex = scrollPosition.firstVisibleItemIndex,
-                firstVisibleItemScrollOffset = scrollPosition.firstVisibleItemScrollOffset
-            )
-        }
+    // The per-visit store is the single scroll source: snapshotFlow below
+    // writes it continuously and the DisposableEffect flush writes it
+    // synchronously on dispose (after the saver's onSaveInstanceState
+    // snapshot, so a fling frame settling during recreation is captured
+    // by the flush, not lost to an older saver anchor). No saver: after
+    // process death tab/visit ids are freshly minted UUIDs that never
+    // match a saved slot, and restore comes from the persisted session
+    // seeding this same store.
+    val listState = remember(tab.id, currentVisitId, currentPageUrl) {
+        val scrollPosition = tab.getScrollPositionForVisit(currentVisitId, currentPageUrl)
+        LazyListState(
+            firstVisibleItemIndex = scrollPosition.firstVisibleItemIndex,
+            firstVisibleItemScrollOffset = scrollPosition.firstVisibleItemScrollOffset
+        )
     }
     val pullToRefreshState = rememberPullToRefreshState()
     val scope = rememberCoroutineScope()
@@ -756,6 +767,15 @@ private fun GeminiContentList(
     LaunchedEffect(listState, selectedResultItemIndex, searchState.selectionRequestId, content.size) {
         val target = selectedResultItemIndex ?: return@LaunchedEffect
         if (target !in content.indices) return@LaunchedEffect
+        // Debounce the jump: selectionRequestId bumps on every keystroke,
+        // restarting this effect, so scrolling immediately yanked the view
+        // to each partial query's first match -- and a final no-match query
+        // left the user stranded at the last intermediate match. Waiting
+        // lets each keystroke cancel the pending scroll; only the settled
+        // query scrolls (highlight/count in SearchManager stay live). Nav
+        // next/previous also lands after this pause.
+        delay(250)
+        if (target !in content.indices) return@LaunchedEffect
         // Far targets must jump instantly: animateScrollToItem only teleports
         // after its first bound-distance spring loop, and this effect restarts
         // (cancelling the animation) on every keystroke via selectionRequestId,
@@ -792,6 +812,18 @@ private fun GeminiContentList(
             onFullscreen = onFullscreen,
             activeTabId = tab.id
         )
+    }
+
+    // Find + keyboard (e.g. after rotating with Find open): reserve the IME
+    // height as extra bottom content padding so the highlighted match can
+    // scroll clear of the keyboard instead of hiding underneath it. The
+    // IME inset height is 0 when the keyboard is hidden, so this is a
+    // no-op then (and whenever search is inactive).
+    val density = LocalDensity.current
+    val imeBottomPadding = if (searchState.isActive) {
+        with(density) { WindowInsets.ime.getBottom(density).toDp() }
+    } else {
+        0.dp
     }
 
     // For some reason "PullToRefreshBox" is an experimental API, so we have to opt-in
@@ -838,7 +870,7 @@ private fun GeminiContentList(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp),
+                    contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp + imeBottomPadding),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     itemsIndexed(

@@ -19,7 +19,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import mysh.dev.gemcap.domain.GeminiContent
 import mysh.dev.gemcap.domain.LinkIconResolver
@@ -55,6 +54,13 @@ fun LinkContent(
                 .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .combinedClickable(
+                    // No Role.Link in this Compose version; click labels are
+                    // how screen readers announce the link actions instead.
+                    // Hardcoded like other a11y labels in this project
+                    // (e.g. "Search in page"); strings.xml has no suitable
+                    // entries (link_menu_* describe the long-press menu).
+                    onClickLabel = "Open link",
+                    onLongClickLabel = "More options",
                     onLongClick = { showMenu = true },
                     onClick = { onLinkClick(targetUrl) }
                 ),
