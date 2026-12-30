@@ -131,7 +131,7 @@ fun TabCard(
                 onClick = onClosed,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .size(32.dp)
+                    .size(48.dp)
             ) {
                 Icon(
                     Icons.Default.Close,

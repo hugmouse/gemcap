@@ -64,6 +64,8 @@ import mysh.dev.gemcap.network.CertificateGenerator
 import mysh.dev.gemcap.network.GeminiClient
 import mysh.dev.gemcap.network.GeminiFetchResult
 import mysh.dev.gemcap.network.IdentityParams
+import mysh.dev.gemcap.network.ResponseTooLargeException
+import mysh.dev.gemcap.network.UriTooLongException
 import mysh.dev.gemcap.ui.managers.BookmarkManager
 import mysh.dev.gemcap.ui.managers.CertificateManager
 import mysh.dev.gemcap.ui.managers.DialogManager
@@ -86,8 +88,13 @@ import mysh.dev.gemcap.ui.model.pageTitleFromUrl
 import mysh.dev.gemcap.R
 import mysh.dev.gemcap.util.DownloadUtils
 import mysh.dev.gemcap.util.GeminiUri
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URISyntaxException
+import java.net.UnknownHostException
+import java.security.cert.CertificateException
+import javax.net.ssl.SSLException
 
 // Don't you love when one view model literally controls everything?
 // TODO: try to refactor it
@@ -462,7 +469,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         historyManager.updateSuggestions(newUrl)
     }
 
+    /**
+     * Address-bar submit. A blank/whitespace-only submission is a no-op:
+     * without this guard it fell through to a search-engine URL with an
+     * empty query (trailing '?') and navigated there.
+     */
+    fun onGo(url: String) {
+        if (url.isBlank()) return
+        activeTab?.updateUrl(url)
+        loadPage(addToHistory = true)
+    }
+
     fun selectSuggestion(entry: HistoryEntry) {
+        if (entry.url.isBlank()) return
         activeTab?.updateUrl(entry.url)
         historyManager.clearAutocomplete()
         loadPage(addToHistory = true)
@@ -515,7 +534,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (prompt != null) {
             resolveOriginTab(prompt.originTabId, prompt.requestGeneration)?.let { tab ->
                 restoreDisplayedPageAfterPromptCancel(
-                    tab, prompt.historyVisitId, prompt.historyCreatedNewEntry
+                    tab, prompt.historyVisitId, prompt.historyCreatedNewEntry, prompt.targetUrl
                 )
             }
         }
@@ -537,11 +556,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
      *   from the page on screen, not from the never-displayed prompt visit.
      * - Reload prompt (visit is the displayed visit) and local `?`-link
      *   prompts (no eager visit): keep the current entry untouched.
+     * - If the displayed page has no live body (an earlier error cleared
+     *   it and the retry that produced this prompt cleared the error),
+     *   restoring the URL alone would leave a blank page. When the
+     *   displayed URL is not the prompt/cert target, reload it (the page
+     *   cache serves it when present). When it is the target, reloading
+     *   would immediately re-fire the same prompt/cert, so show a
+     *   "Navigation cancelled" error page instead of a blank page.
+     *   Both branches are guarded by empty content + no error + not
+     *   already loading, so a normal cancel with content on screen (and
+     *   any in-flight load) is untouched.
      */
     private fun restoreDisplayedPageAfterPromptCancel(
         tab: TabState,
         historyVisitId: String?,
-        historyCreatedNewEntry: Boolean
+        historyCreatedNewEntry: Boolean,
+        promptUrl: String?
     ) {
         val displayedVisitId = tab.displayedHistoryVisitId
         if (historyVisitId != null && historyVisitId != displayedVisitId) {
@@ -555,6 +585,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             tab.updateUrl(tab.displayedUrl)
         }
         schedulePersistTabSession()
+        if (!tab.isLoading && tab.error == null && tab.content.isEmpty() && tab.rawBody == null) {
+            val displayedUrl = tab.displayedUrl
+            when {
+                displayedUrl.isNotBlank() && displayedUrl != promptUrl -> {
+                    loadPageRequest(
+                        addToHistory = false,
+                        forceReload = false,
+                        resetAddressDraft = false,
+                        tab = tab
+                    )
+                }
+                displayedUrl.isNotBlank() && displayedUrl == promptUrl -> {
+                    tab.error = GeminiError(
+                        statusCode = 0,
+                        message = "Navigation cancelled",
+                        isTemporary = true,
+                        canRetry = true
+                    )
+                    schedulePersistTabSession()
+                }
+            }
+        }
     }
 
     // An approval belongs to the currently visible warning in its original tab.
@@ -678,14 +730,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val publicUrl = sensitiveReturnUrl ?: currentUrl
                 when (fetchResult) {
                     is GeminiFetchResult.Error -> {
+                        val mappedError = mappedLoadError(
+                            fetchResult.exception,
+                            urlForHost = currentUrl,
+                            sensitive = sensitiveReturnUrl != null
+                        )
                         RedirectLoopResult.Complete(
                             FetchResult.Error(
                                 GeminiError(
                                     statusCode = 0,
-                                    message = if (sensitiveReturnUrl != null) "Sensitive request failed"
-                                    else fetchResult.exception.message ?: "Connection error",
-                                    isTemporary = true,
-                                    canRetry = true
+                                    message = mappedError.message,
+                                    isTemporary = mappedError.isTemporary,
+                                    canRetry = mappedError.canRetry
                                 )
                             )
                         )
@@ -993,6 +1049,106 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tab.title = fileName
     }
 
+    private data class MappedLoadError(
+        val message: String,
+        val canRetry: Boolean,
+        val isTemporary: Boolean
+    )
+
+    /**
+     * Maps a fetch/load exception to the short message shown on the error
+     * page (raw technical detail stays in the log/console only) and decides
+     * whether manual Try Again can help. Deterministic failures (URI too
+     * long, invalid address, oversize body) fail again identically, so they
+     * are non-retryable (and non-temporary); everything else keeps retry.
+     * Timeouts keep GeminiClient's existing phase wording. Sensitive loads
+     * never expose host/query detail: the message is masked, while the
+     * retry decision still follows the failure kind.
+     */
+    private fun mappedLoadError(
+        exception: Exception,
+        urlForHost: String?,
+        sensitive: Boolean
+    ): MappedLoadError {
+        val host = urlForHost?.let { url ->
+            runCatching { URI(url).host }.getOrNull()
+        }
+        var timeoutMessage: String? = null
+        var unknownHostMessage: String? = null
+        var sawSsl = false
+        var sawConnect = false
+        val messages = StringBuilder()
+        var cause: Throwable? = exception
+        while (cause != null) {
+            when (cause) {
+                is UriTooLongException -> return masked(
+                    MappedLoadError("Address too long", canRetry = false, isTemporary = false),
+                    sensitive
+                )
+                is ResponseTooLargeException -> return masked(
+                    MappedLoadError("Response too large", canRetry = false, isTemporary = false),
+                    sensitive
+                )
+                is URISyntaxException -> return masked(
+                    MappedLoadError("Invalid address", canRetry = false, isTemporary = false),
+                    sensitive
+                )
+                is SocketTimeoutException -> {
+                    val message = cause.message
+                    if (timeoutMessage == null) {
+                        timeoutMessage = if (message?.startsWith("Connection timed out") == true) {
+                            message
+                        } else {
+                            "Connection timed out"
+                        }
+                    }
+                }
+                is UnknownHostException -> {
+                    if (unknownHostMessage == null) {
+                        val resolvedHost = host
+                            ?: cause.message?.trim()?.takeIf { it.isNotBlank() && !it.contains(' ') }
+                        unknownHostMessage = if (resolvedHost != null) {
+                            "Could not resolve $resolvedHost"
+                        } else {
+                            "Could not resolve host"
+                        }
+                    }
+                }
+                is SSLException, is CertificateException -> sawSsl = true
+                is ConnectException -> sawConnect = true
+            }
+            cause.message?.let { messages.append(it).append(' ') }
+            cause = cause.cause
+        }
+        val chainMessages = messages.toString()
+        val mapped = when {
+            timeoutMessage != null -> MappedLoadError(timeoutMessage, canRetry = true, isTemporary = true)
+            unknownHostMessage != null -> MappedLoadError(unknownHostMessage, canRetry = true, isTemporary = true)
+            sawSsl || chainMessages.contains("Secure connection failed") ->
+                MappedLoadError("Secure connection failed", canRetry = true, isTemporary = true)
+            sawConnect -> MappedLoadError(
+                message = if (host != null) "Could not connect to $host" else "Could not connect",
+                canRetry = true,
+                isTemporary = true
+            )
+            chainMessages.contains("exceeds max size") || chainMessages.contains("exceeds max file size") ->
+                MappedLoadError("Response too large", canRetry = false, isTemporary = false)
+            chainMessages.contains("URI exceeds maximum length") ->
+                MappedLoadError("Address too long", canRetry = false, isTemporary = false)
+            chainMessages.contains("Invalid address") ||
+                chainMessages.contains("Expected a Gemini URL") ||
+                chainMessages.contains("Invalid Host") ->
+                MappedLoadError("Invalid address", canRetry = false, isTemporary = false)
+            chainMessages.startsWith("Connection timed out") ->
+                MappedLoadError(chainMessages.trim(), canRetry = true, isTemporary = true)
+            else -> MappedLoadError("Connection failed", canRetry = true, isTemporary = true)
+        }
+        return masked(mapped, sensitive)
+    }
+
+    private fun masked(mapped: MappedLoadError, sensitive: Boolean): MappedLoadError =
+        if (sensitive) mapped.copy(message = "Sensitive request failed") else mapped
+
     private fun handleLoadError(tab: TabState, targetUrl: String, error: GeminiError) {
         dismissSearchForPageReplacement(tab)
         // The visible error belongs to the navigation target, not the last successful page.
@@ -1147,12 +1303,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     if (loadingJobs[tabId] != currentCoroutineContext()[Job]) {
                         throw CancellationException("Page load superseded")
                     }
+                    val mappedLocalError = mappedLoadError(e, targetUrl, sensitive = false)
                     handleLoadError(
                         currentTab, targetUrl, GeminiError(
                             statusCode = 0,
-                            message = e.message ?: "Local page failed to load",
-                            isTemporary = true,
-                            canRetry = true
+                            message = if (mappedLocalError.message == "Connection failed") {
+                                "Local page failed to load"
+                            } else {
+                                mappedLocalError.message
+                            },
+                            isTemporary = mappedLocalError.isTemporary,
+                            canRetry = mappedLocalError.canRetry
                         )
                     )
                 } finally {
@@ -1281,12 +1442,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (loadingJobs[tabId] != currentCoroutineContext()[Job]) {
                     throw CancellationException("Page load superseded")
                 }
+                val mappedError = mappedLoadError(
+                    e,
+                    urlForHost = targetUrl,
+                    sensitive = sensitiveUrl != null
+                )
                 handleLoadError(
                     currentTab, targetUrl, GeminiError(
                         statusCode = 0,
-                        message = if (sensitiveUrl != null) "Sensitive request failed" else e.message ?: "Unknown Error",
-                        isTemporary = true,
-                        canRetry = true
+                        message = mappedError.message,
+                        isTemporary = mappedError.isTemporary,
+                        canRetry = mappedError.canRetry
                     )
                 )
                 if (sensitiveUrl == null) Log.e("BrowserViewModel", "Failed to load page: ${currentTab.url}", e)
@@ -1335,11 +1501,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             currentTab.updateUrl(resolvedUrl)
             loadPage(addToHistory = true)
         } catch (e: Exception) {
+            // Parser detail stays in the log; the error page shows only the
+            // short message (this failure is deterministic: no Try Again).
+            Log.e("BrowserViewModel", "Invalid link clicked", e)
             activeTab?.let { tab ->
                 dismissSearchForPageReplacement(tab)
                 tab.error = GeminiError(
                     statusCode = 0,
-                    message = "Invalid Link: $linkUrl. Exception: $e",
+                    message = "Invalid address",
                     isTemporary = false,
                     canRetry = false
                 )
@@ -1495,7 +1664,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (state != null) {
             resolveOriginTab(state.originTabId, state.requestGeneration)?.let { tab ->
                 restoreDisplayedPageAfterPromptCancel(
-                    tab, state.historyVisitId, state.historyCreatedNewEntry
+                    tab, state.historyVisitId, state.historyCreatedNewEntry, state.url
                 )
             }
         }
@@ -1693,7 +1862,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 ) { item ->
                     item.copy(
                         state = GeminiContent.EmbeddedMediaState.ERROR,
-                        errorMessage = e.message ?: "Unknown error",
+                        errorMessage = mappedLoadError(e, urlForHost = resolvedUrl, sensitive = false).message,
                         downloadProgress = null
                     )
                 }
@@ -2150,9 +2319,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     val destination = try {
                         currentUri.resolve(URI(targetUrl))
                     } catch (e: URISyntaxException) {
-                        val message = if (sensitive) "Invalid redirect target"
-                            else "Invalid redirect target: ${e.message}"
-                        return onInvalidRedirect(mapped.statusCode, message)
+                        // Parser detail stays out of the user message.
+                        if (!sensitive) Log.w("BrowserViewModel", "Invalid redirect target", e)
+                        return onInvalidRedirect(mapped.statusCode, "Invalid redirect target")
                     }
                     if (!destination.scheme.equals("gemini", ignoreCase = true) || destination.host == null) {
                         return onInvalidRedirect(mapped.statusCode, "Redirect destination must be a Gemini URL")
@@ -2195,7 +2364,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
 
             is GeminiFetchResult.Error ->
-                result.exception.message ?: app.getString(R.string.embedded_media_error_connection)
+                mappedLoadError(result.exception, urlForHost = null, sensitive = false).message
 
             is GeminiFetchResult.Success -> app.getString(R.string.embedded_media_error_failed_to_load_media)
         }

@@ -280,6 +280,14 @@ class TabState(
     }
 
     fun updateDisplayedUrl(newUrl: String, serverCertInfo: ServerCertInfo? = null) {
+        // The displayed page changed, so any screenshot captured for the
+        // previous page is stale (a background tab that finished loading a
+        // new page must not keep showing the old page's thumbnail; it shows
+        // the "No preview" placeholder until recaptured while active).
+        // Same-URL updates (reload/cache reapply) keep the preview.
+        if (newUrl != displayedUrl) {
+            previewBitmap = null
+        }
         displayedUrl = newUrl
         pageServerCertInfo = serverCertInfo
         // The displayed page belongs to the current visit; remembering which one

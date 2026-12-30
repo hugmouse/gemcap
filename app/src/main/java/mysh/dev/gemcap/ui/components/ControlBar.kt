@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Person
@@ -34,7 +35,10 @@ fun ControlBar(
     toolbarState: ToolbarState,
     onShowTabSwitcher: () -> Unit,
     callbacks: BrowserCallbacks,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // Increment to ask the address bar to focus with its text selected
+    // (e.g. "Edit address" on the error page). 0 = no request.
+    addressFocusRequest: Int = 0
 ) {
     val borderColor = MaterialTheme.colorScheme.surfaceVariant
 
@@ -91,16 +95,20 @@ fun ControlBar(
                     showSuggestions = addressBarState.autocomplete.showSuggestions,
                     onSuggestionClick = { callbacks.onSuggestionClick(it) },
                     onSuggestionsDismiss = { callbacks.onSuggestionsDismiss() },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    focusRequest = addressFocusRequest
                 )
             }
 
             if (toolbarState.isCompactMode) {
-                IconButton(onClick = { callbacks.onNewTab() }) {
+                IconButton(onClick = { callbacks.onNewTab() }, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Default.Add, contentDescription = "New Tab")
                 }
             } else {
-                IconButton(onClick = { callbacks.onIdentityClick() }) {
+                IconButton(
+                    onClick = { callbacks.onIdentityClick() },
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(
                         Icons.Default.Person,
                         contentDescription = "Identity",
@@ -115,7 +123,10 @@ fun ControlBar(
             TabCounterButton(tabCount = toolbarState.tabCount, onClick = onShowTabSwitcher)
 
             if (!toolbarState.isCompactMode) {
-                IconButton(onClick = { callbacks.onToggleSearch() }) {
+                IconButton(
+                    onClick = { callbacks.onToggleSearch() },
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(Icons.Default.Search, contentDescription = "Search in page")
                 }
             }

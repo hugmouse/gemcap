@@ -35,6 +35,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -50,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -112,7 +114,7 @@ import mysh.dev.gemcap.ui.theme.rememberTabChrome
 import mysh.dev.gemcap.util.ScreenshotUtils
 
 private const val TAG = "Recomposition"
-private val MAX_CONTENT_WIDTH = 840.dp
+private val MAX_CONTENT_WIDTH = 680.dp
 
 private inline fun logRecomposition(message: () -> String) {
     if (BuildConfig.DEBUG) {
@@ -129,7 +131,13 @@ fun BrowserScreen(
 ) {
     logRecomposition { ">>> BrowserScreen (root)" }
 
-    var showTabSwitcher by remember { mutableStateOf(false) }
+    // rememberSaveable (not remember): there is no android:configChanges, so
+    // rotation recreates the activity and a plain remember resets to false,
+    // dismissing the switcher. Saveable state survives recreation via the
+    // saved-instance-state Bundle (same pattern as the per-visit LazyListState
+    // below); the ViewModel-held PanelState panels already survive via the
+    // ViewModel, which this flag deliberately stays out of.
+    var showTabSwitcher by rememberSaveable { mutableStateOf(false) }
     val view = LocalView.current
     val density = LocalDensity.current
 
@@ -283,6 +291,9 @@ private fun BrowserScaffold(
     logRecomposition { ">>> BrowserScaffold" }
 
     var fullscreenPlayer by remember { mutableStateOf<Player?>(null) }
+    // "Edit address" requests from the error page: incrementing focuses the
+    // address bar with its current text selected (see AddressBar).
+    var addressFocusRequest by remember { mutableIntStateOf(0) }
     val activeTab = contentState.activeTab
     val panelState = dialogsState.panelState
     val homePageUrl = normalizeHomeUrl(
@@ -319,7 +330,8 @@ private fun BrowserScaffold(
                     addressBarState = addressBarState,
                     toolbarState = toolbarState,
                     onShowTabSwitcher = onShowTabSwitcher,
-                    callbacks = callbacks
+                    callbacks = callbacks,
+                    addressFocusRequest = addressFocusRequest
                 )
             },
             snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -336,6 +348,7 @@ private fun BrowserScaffold(
                     callbacks = callbacks,
                     playerManager = playerManager,
                     onFullscreen = { player -> fullscreenPlayer = player },
+                    onEditAddress = { addressFocusRequest++ },
                     modifier = Modifier.weight(1f)
                 )
                 if (panelState.showConsole) {
@@ -401,7 +414,8 @@ private fun BrowserControlBar(
     addressBarState: AddressBarState,
     toolbarState: ToolbarState,
     onShowTabSwitcher: () -> Unit,
-    callbacks: BrowserCallbacks
+    callbacks: BrowserCallbacks,
+    addressFocusRequest: Int = 0
 ) {
     logRecomposition { ">>> BrowserControlBar" }
 
@@ -426,7 +440,8 @@ private fun BrowserControlBar(
                     addressBarState = addressBarState,
                     toolbarState = toolbarState,
                     onShowTabSwitcher = onShowTabSwitcher,
-                    callbacks = callbacks
+                    callbacks = callbacks,
+                    addressFocusRequest = addressFocusRequest
                 )
             }
         }
@@ -458,7 +473,8 @@ private fun ControlBarSection(
     addressBarState: AddressBarState,
     toolbarState: ToolbarState,
     onShowTabSwitcher: () -> Unit,
-    callbacks: BrowserCallbacks
+    callbacks: BrowserCallbacks,
+    addressFocusRequest: Int = 0
 ) {
     logRecomposition { ">>> ControlBarSection (url=${addressBarState.url})" }
 
@@ -466,7 +482,8 @@ private fun ControlBarSection(
         addressBarState = addressBarState,
         toolbarState = toolbarState,
         onShowTabSwitcher = onShowTabSwitcher,
-        callbacks = callbacks
+        callbacks = callbacks,
+        addressFocusRequest = addressFocusRequest
     )
 }
 
@@ -477,6 +494,7 @@ private fun BrowserContent(
     callbacks: BrowserCallbacks,
     playerManager: GemcapPlayerManager,
     onFullscreen: (Player) -> Unit,
+    onEditAddress: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     logRecomposition {
@@ -522,6 +540,7 @@ private fun BrowserContent(
                     ErrorDisplay(
                         error = error,
                         onRetry = { callbacks.onRefresh() },
+                        onEditAddress = onEditAddress,
                         modifier = Modifier.align(Alignment.Center)
                     )
                 }
@@ -552,6 +571,7 @@ private fun LoadingIndicator(modifier: Modifier = Modifier) {
 private fun ErrorDisplay(
     error: GeminiError,
     onRetry: () -> Unit,
+    onEditAddress: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     logRecomposition { ">>> ErrorDisplay" }
@@ -587,11 +607,15 @@ private fun ErrorDisplay(
                 textAlign = TextAlign.Center
             )
         }
+        Spacer(modifier = Modifier.height(16.dp))
         if (error.canRetry) {
-            Spacer(modifier = Modifier.height(16.dp))
             Button(onClick = onRetry) {
                 Text("Try Again")
             }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+        OutlinedButton(onClick = onEditAddress) {
+            Text("Edit address")
         }
     }
 }

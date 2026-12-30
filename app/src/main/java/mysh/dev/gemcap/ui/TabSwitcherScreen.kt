@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
@@ -28,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -51,12 +53,20 @@ fun TabSwitcherScreen(
 ) {
     BackHandler(onBack = onDismiss)
 
+    // Saveable so the grid scroll position survives activity recreation on
+    // rotation (no android:configChanges), matching the switcher's visibility.
+    val gridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        val isTablet = this.maxWidth > 600.dp
+        // Classify by the shortest side (sw600-style), not width alone: a
+        // landscape phone is >600dp wide but is not a tablet, and giving it
+        // 280dp cells at a wide 1.6 aspect left oversized cards bunched in
+        // the top-left with the rest of the grid scrolled off / empty.
+        val isTablet = minOf(this.maxWidth, this.maxHeight) > 600.dp
         val gridMinSize = if (isTablet) 280.dp else 160.dp
         val cardAspectRatio = if (isTablet) 1.6f else 0.75f
 
@@ -93,10 +103,11 @@ fun TabSwitcherScreen(
 
             // Tab grid
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = gridMinSize),
                 modifier = Modifier
-                    .fillMaxSize()
                     .weight(1f)
+                    .fillMaxWidth()
                     .windowInsetsPadding(
                         WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
                     ),

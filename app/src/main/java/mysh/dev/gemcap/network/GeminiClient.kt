@@ -23,10 +23,14 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.net.URI
+import java.net.URISyntaxException
+import java.net.UnknownHostException
 import java.security.SecureRandom
+import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
@@ -49,6 +53,9 @@ private const val MAX_FILE_RESPONSE_BODY_BYTES = 500 * 1024 * 1024
 
 class UriTooLongException(length: Int) :
     Exception("URI exceeds maximum length of $MAX_URI_BYTES bytes (was $length)")
+
+/** Deterministic failure: re-fetching the same URL will exceed the limit again. */
+class ResponseTooLargeException : Exception("Response too large")
 
 sealed class GeminiFetchResult {
     data class Success(
@@ -140,10 +147,16 @@ class GeminiClient(
      * handshake drop ("Unexpected EOF"/connection reset), also gets exactly one
      * retry on a fresh connection -- but only for non-sensitive requests. A
      * timed-out sensitive request may already have reached the server, so it is
-     * never silently re-sent. The pre-existing transient-SSL retry in this
-     * function is unchanged (it retries sensitive loads too, with logs
-     * suppressed); the F5 retry is gated on !sensitive, so sensitive timeouts
-     * return after attempt 1.
+     * never silently re-sent.
+     *
+     * The pre-existing transient-SSL retry (BAD_DECRYPT / BAD_RECORD_MAC) is
+     * gated the same way: sensitive requests are never auto-retried for SSL
+     * failures either. Those errors typically surface while writing the
+     * request or reading the response, i.e. after the sensitive request may
+     * already have reached the server, so silently re-sending it on a fresh
+     * connection carries the same duplicate-submission risk as a timeout
+     * retry. A sensitive BAD_DECRYPT therefore returns after attempt 1 (logs
+     * still suppressed); the user can explicitly retry from the error page.
      *
      * MAX_SSL_RETRIES remains the overall loop bound, so mixed sequences (e.g.
      * timeout then transient SSL) stop at 3 attempts; the timeout budget alone
@@ -172,8 +185,10 @@ class GeminiClient(
             if (exception is CancellationException) throw exception
 
             val sslException = exception as? SSLException
-            // Pre-existing transient-SSL retry (takes precedence if both match).
-            val useSslRetry = sslException != null && isTransientSslException(sslException)
+            // Pre-existing transient-SSL retry (takes precedence if both match),
+            // but never for sensitive requests (see KDoc): their request may
+            // already have reached the server.
+            val useSslRetry = !sensitive && sslException != null && isTransientSslException(sslException)
             val useTimeoutRetry = !useSslRetry && !sensitive &&
                 timeoutRetriesUsed < MAX_TIMEOUT_RETRIES && isOneTimeRetryableFailure(exception)
             if (!useSslRetry && !useTimeoutRetry) {
@@ -218,16 +233,23 @@ class GeminiClient(
         outputFile: File? = null,
         sensitive: Boolean = false
     ): GeminiFetchResult {
-        // Normalize and validate URL per Gemini spec
+        // Normalize and validate URL per Gemini spec. URI-parser detail
+        // (indexes, offending characters) stays in the log; the returned
+        // exception carries only the short user-facing message. UriTooLong
+        // keeps its type so callers can mark the failure non-retryable.
         val normalizedUrl = try {
             normalizeUrl(url)
-        } catch (e: Exception) {
+        } catch (e: UriTooLongException) {
+            if (!sensitive) Log.w(TAG, "URI too long for fetch: ${e.message}")
             return GeminiFetchResult.Error(e)
+        } catch (e: Exception) {
+            if (!sensitive) Log.w(TAG, "Invalid URL for fetch", e)
+            return GeminiFetchResult.Error(IllegalArgumentException("Invalid address"))
         }
 
         val uri = URI(normalizedUrl)
         val host = uri.host ?: return GeminiFetchResult.Error(
-            IllegalArgumentException("Invalid Host")
+            IllegalArgumentException("Invalid address")
         )
         val port = if (uri.port != -1) uri.port else 1965
         if (!sensitive) {
@@ -289,12 +311,12 @@ class GeminiClient(
                     val peerCerts = session.peerCertificates
                     if (peerCerts.isEmpty()) {
                         return@withCancellableSocket GeminiFetchResult.Error(
-                            IllegalStateException("No peer certificates received from server")
+                            SSLException("Secure connection failed")
                         )
                     }
                     val serverCert = peerCerts[0] as? X509Certificate
                         ?: return@withCancellableSocket GeminiFetchResult.Error(
-                            IllegalStateException("Server certificate is not X509Certificate")
+                            SSLException("Secure connection failed")
                         )
 
                     // Build full certificate chain
@@ -383,7 +405,11 @@ class GeminiClient(
                     ServerCertificateInterstitial(warning, normalizedUrl, certAlias)
                 )
             }
-            if (sensitive) return GeminiFetchResult.Error(e)
+            // Raw detail (BoringSSL alerts, parser messages, ...) goes to the
+            // log/console only; the returned exception carries a short
+            // user-facing message (see userFacingException).
+            val userError = userFacingException(e, host, sensitive, phase)
+            if (sensitive) return GeminiFetchResult.Error(userError)
             Log.e(TAG, "Failed during $phase for $host:$port", e)
             consoleLogger.log(
                 ConsoleCategory.ERROR,
@@ -391,8 +417,59 @@ class GeminiClient(
                 "✕ ${e.javaClass.simpleName}: ${e.message ?: "Unknown error"}",
                 detail = "Server: $host:$port; phase: $phase"
             )
-            GeminiFetchResult.Error(e)
+            GeminiFetchResult.Error(userError)
         }
+    }
+
+    /**
+     * Maps a fetch failure to an exception whose message is safe/short for
+     * display (no BoringSSL dumps, parser indexes or socket detail). The
+     * original exception is kept as the cause for non-sensitive requests so
+     * [fetchWithRetry]'s cause-chain checks (transient-SSL markers, timeout
+     * wrapping) still work; the cause is dropped for sensitive requests,
+     * whose messages must not leak host/query detail at all. Deterministic
+     * types ([UriTooLongException], [ResponseTooLargeException]) pass through
+     * unchanged so callers can disable retry for them.
+     */
+    private fun userFacingException(
+        exception: Exception,
+        host: String,
+        sensitive: Boolean,
+        phase: String
+    ): Exception {
+        if (exception is UriTooLongException || exception is ResponseTooLargeException) {
+            return exception
+        }
+        var sawUriSyntax = false
+        var sawTimeout = false
+        var sawUnknownHost = false
+        var sawSsl = false
+        var sawConnect = false
+        var cause: Throwable? = exception
+        while (cause != null) {
+            when (cause) {
+                is URISyntaxException -> sawUriSyntax = true
+                is SocketTimeoutException -> sawTimeout = true
+                is UnknownHostException -> sawUnknownHost = true
+                is SSLException, is CertificateException -> sawSsl = true
+                is ConnectException -> sawConnect = true
+            }
+            cause = cause.cause
+        }
+        val mapped: Exception = when {
+            sawUriSyntax -> IllegalArgumentException("Invalid address")
+            sawTimeout -> SocketTimeoutException("Connection timed out during $phase")
+            sawUnknownHost -> if (sensitive) {
+                Exception("Connection failed")
+            } else {
+                UnknownHostException(host)
+            }
+            sawSsl -> SSLException("Secure connection failed")
+            sawConnect -> ConnectException(if (sensitive) "Connection failed" else "Could not connect")
+            else -> Exception("Connection failed")
+        }
+        if (!sensitive) mapped.initCause(exception)
+        return mapped
     }
 
     private fun isTransientSslException(exception: SSLException): Boolean {
@@ -545,9 +622,7 @@ class GeminiClient(
             }
             totalBytes += read
             if (totalBytes > maxResponseBodyBytes) {
-                throw Exception(
-                    "Response body exceeds max size of $maxResponseBodyBytes bytes"
-                )
+                throw ResponseTooLargeException()
             }
             output.write(buffer, 0, read)
             onProgress?.invoke(totalBytes)
@@ -569,9 +644,7 @@ class GeminiClient(
                 if (read == -1) break
                 totalBytes += read
                 if (totalBytes > MAX_FILE_RESPONSE_BODY_BYTES) {
-                    throw Exception(
-                        "Response body exceeds max file size of $MAX_FILE_RESPONSE_BODY_BYTES bytes"
-                    )
+                    throw ResponseTooLargeException()
                 }
                 bos.write(buffer, 0, read)
                 onProgress?.invoke(totalBytes)

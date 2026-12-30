@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.delete
 import androidx.compose.foundation.text.input.selectAll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -78,7 +79,10 @@ fun AddressBar(
     showSuggestions: Boolean,
     onSuggestionClick: (HistoryEntry) -> Unit,
     onSuggestionsDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // External "edit address" requests (e.g. from the error page): each
+    // increment requests focus and selects the current text for editing.
+    focusRequest: Int = 0
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -125,6 +129,16 @@ fun AddressBar(
             withFrameNanos {}
             focusRequester.requestFocus()
         }
+    }
+
+    // External edit request: focus the field with the current text selected.
+    // (The focus-gain effect below also selects all; doing it here too covers
+    // the already-focused case, where no focus transition happens.)
+    LaunchedEffect(focusRequest) {
+        if (focusRequest == 0) return@LaunchedEffect
+        withFrameNanos {}
+        focusRequester.requestFocus()
+        textFieldState.edit { selectAll() }
     }
 
     // Adopt a new url into the field only on a genuine external change
@@ -295,13 +309,27 @@ private fun CertificateValidityIcon(
     hasCertificateException: Boolean,
     onConnectionInfoClick: () -> Unit,
 ) {
+    // The two booleans encode currentServerCertInfo?.isTrusted:
+    // true/false = trusted cert, false/true = cert present but excepted,
+    // false/false = no certificate info at all (local about: pages, loading
+    // and error pages). Only the excepted state is "insecure"; the
+    // no-info state stays neutral and must not announce an insecure
+    // connection.
     IconButton(
         onClick = onConnectionInfoClick,
         enabled = hasSecureConnection || hasCertificateException
     ) {
         Icon(
-            imageVector = if (hasSecureConnection) Icons.Default.Lock else Icons.Default.LockOpen,
-            contentDescription = if (hasSecureConnection) "Secure connection" else "Insecure connection",
+            imageVector = when {
+                hasSecureConnection -> Icons.Default.Lock
+                hasCertificateException -> Icons.Default.LockOpen
+                else -> Icons.Default.Info
+            },
+            contentDescription = when {
+                hasSecureConnection -> "Secure connection"
+                hasCertificateException -> "Insecure connection"
+                else -> "No certificate information"
+            },
             tint = when {
                 hasSecureConnection -> MaterialTheme.colorScheme.primary
                 hasCertificateException -> MaterialTheme.colorScheme.error

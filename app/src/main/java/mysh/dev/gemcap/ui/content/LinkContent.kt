@@ -1,8 +1,11 @@
 package mysh.dev.gemcap.ui.content
 
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -15,7 +18,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import mysh.dev.gemcap.domain.GeminiContent
 import mysh.dev.gemcap.domain.LinkIconResolver
@@ -40,32 +44,38 @@ fun LinkContent(
     val linkIconDescription = remember(item) { LinkIconResolver.descriptionFor(item) }
     val targetUrl = remember(item.url, item.resolvedUrl) { item.resolvedUrl ?: item.url }
 
-    val gestureModifier = Modifier.pointerInput(targetUrl) {
-        detectTapGestures(
-            onTap = { onLinkClick(targetUrl) },
-            onLongPress = { showMenu = true }
-        )
-    }
-
-    Row(
-        modifier = gestureModifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Text(
-            text = iconGlyph,
-            style = styles.bodyLarge,
-            color = styles.linkIconColor
-        )
-        Text(
-            text = highlight(
-                item.text,
-                searchQuery,
-                styles.highlightColor
-            ),
-            color = styles.linkTextColor,
-            style = styles.linkStyle
-        )
+    // DisableSelection keeps link texts out of the page-wide SelectionContainer:
+    // unregistered Text gets no selection gesture/toolbar, so a long-press
+    // shows only the link menu below. Non-link items stay selectable.
+    // Full-width, min-48dp row so taps beside/above/below the glyphs also hit.
+    DisableSelection {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .combinedClickable(
+                    onLongClick = { showMenu = true },
+                    onClick = { onLinkClick(targetUrl) }
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = iconGlyph,
+                style = styles.bodyLarge,
+                color = styles.linkIconColor
+            )
+            Text(
+                text = highlight(
+                    item.text,
+                    searchQuery,
+                    styles.highlightColor
+                ),
+                color = styles.linkTextColor,
+                style = styles.linkStyle
+            )
+        }
     }
 
     DisableSelection {

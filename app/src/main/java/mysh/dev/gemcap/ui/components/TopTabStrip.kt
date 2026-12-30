@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -50,7 +51,9 @@ fun TopTabStrip(
 
         IconButton(
             onClick = onNewTab,
-            modifier = Modifier.offset(x = (-16).dp)
+            modifier = Modifier
+                .size(48.dp)
+                .offset(x = (-16).dp)
         ) {
             Icon(Icons.Default.Add, contentDescription = "New Tab")
         }

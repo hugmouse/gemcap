@@ -29,10 +29,8 @@ class BrowserCallbacksImpl(
     // NavigationCallbacks
     override fun onLinkClick(url: String) = viewModel.onLinkClick(url)
     override fun onUrlChange(url: String) = viewModel.onUrlChange(url)
-    override fun onGo(url: String) {
-        viewModel.activeTab?.updateUrl(url)
-        viewModel.loadPage(addToHistory = true)
-    }
+    // Blank submissions are guarded in the ViewModel (before any URL update).
+    override fun onGo(url: String) = viewModel.onGo(url)
     override fun onBack() = viewModel.goBack()
     override fun onForward() = viewModel.goForward()
     override fun onRefresh() = viewModel.reload()

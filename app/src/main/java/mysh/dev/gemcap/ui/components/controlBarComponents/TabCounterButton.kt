@@ -19,7 +19,7 @@ fun TabCounterButton(
     tabCount: Int,
     onClick: () -> Unit
 ) {
-    IconButton(onClick = onClick) {
+    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
