@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import mysh.dev.gemcap.data.TabSessionState
 import mysh.dev.gemcap.domain.CapsuleIdentityGenerator
+import mysh.dev.gemcap.ui.model.HistoryVisit
 import mysh.dev.gemcap.ui.model.ScrollPosition
 import mysh.dev.gemcap.ui.model.TabState
 import mysh.dev.gemcap.ui.model.pageTitleFromUrl
@@ -16,17 +17,32 @@ class TabManager(
 ) {
     val tabs = mutableStateListOf<TabState>()
 
-    var activeTabId by mutableStateOf<String?>(null)
-        private set
+    private var _activeTabId by mutableStateOf<String?>(null)
+
+    // The setter refreshes cache retention centrally: forgetting this at a
+    // future assignment site would leave the active tab unpinned (its visible
+    // page evictable) or the previous tab pinned forever.
+    var activeTabId: String?
+        get() = _activeTabId
+        private set(value) {
+            _activeTabId = value
+            refreshActiveTabRetention()
+        }
 
     val activeTab: TabState?
         get() = tabs.find { it.id == activeTabId }
+
+    // Keeps the shared page-body cache's pin on the visible tab's page only.
+    private fun refreshActiveTabRetention() {
+        tabs.forEach { it.setActiveTab(it.id == activeTabId) }
+    }
 
     fun initialize(
         initialTabs: List<TabSessionState> = emptyList(),
         activeIndex: Int = 0,
         historyTitles: Map<String, String> = emptyMap()
     ) {
+        tabs.forEach { it.disposePageCache() }
         tabs.clear()
         val restoredTabs = if (initialTabs.isNotEmpty()) {
             initialTabs.mapNotNull { sessionTab ->
@@ -40,19 +56,23 @@ class TabManager(
                     val title = entry.title ?: historyTitles[entry.url]
                     title?.let { tab.rememberPageTitle(entry.url, it) }
                 }
-                tab.title = tab.getPageTitle(currentEntry.url) ?: pageTitleFromUrl(currentEntry.url)
+                tab.title = currentEntry.title ?: historyTitles[currentEntry.url]
+                    ?: pageTitleFromUrl(currentEntry.url)
                 tab.capsuleIdentity = CapsuleIdentityGenerator.fromUrl(currentEntry.url)
+                // Each persisted entry restores as its own visit, so duplicate URLs
+                // keep separate scroll positions and titles instead of collapsing.
                 tab.restoreHistory(
-                    historyUrls = sessionTab.entries.map { it.url },
-                    index = safeIndex
-                )
-                tab.restoreScrollPositions(
-                    sessionTab.entries.associate { entry ->
-                        entry.url to ScrollPosition(
-                            firstVisibleItemIndex = entry.scrollIndex,
-                            firstVisibleItemScrollOffset = entry.scrollOffset
+                    visits = sessionTab.entries.map { entry ->
+                        HistoryVisit(
+                            url = entry.url,
+                            scrollPosition = ScrollPosition(
+                                firstVisibleItemIndex = entry.scrollIndex,
+                                firstVisibleItemScrollOffset = entry.scrollOffset
+                            ),
+                            title = entry.title ?: historyTitles[entry.url]
                         )
-                    }
+                    },
+                    index = safeIndex
                 )
                 tab
             }
@@ -80,6 +100,7 @@ class TabManager(
         val tab = tabs.find { it.id == tabId } ?: return
         val index = tabs.indexOf(tab)
         tabs.remove(tab)
+        tab.disposePageCache()
 
         if (activeTabId == tabId) {
             if (tabs.isNotEmpty()) {

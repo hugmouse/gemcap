@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import androidx.compose.material3.SnackbarHostState
@@ -29,7 +30,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.yield
 import mysh.dev.gemcap.data.BrowserRepository
 import mysh.dev.gemcap.ui.managers.ConsoleManager
 import mysh.dev.gemcap.ui.managers.LogcatReader
@@ -80,6 +80,7 @@ import mysh.dev.gemcap.domain.GeminiConstants.HOME_URL
 import mysh.dev.gemcap.ui.model.PanelState
 import mysh.dev.gemcap.ui.model.SearchState
 import mysh.dev.gemcap.ui.model.SettingsState
+import mysh.dev.gemcap.ui.model.HistoryAddition
 import mysh.dev.gemcap.ui.model.TabState
 import mysh.dev.gemcap.ui.model.pageTitleFromUrl
 import mysh.dev.gemcap.R
@@ -163,7 +164,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val dialogManager = DialogManager(
         backoffManager = backoffManager,
         scope = viewModelScope,
-        onBackoffExpired = { loadPage(addToHistory = false, forceReload = true, resetAddressDraft = false) }
+        // Retry the tab that originated the backoff; if it was closed (or a
+        // newer load superseded it) resolveOriginTab drops the retry.
+        onBackoffExpired = { _, originTabId, generation ->
+            val tab = resolveOriginTab(originTabId, generation)
+            if (tab != null) {
+                loadPageRequest(
+                    addToHistory = false,
+                    forceReload = true,
+                    resetAddressDraft = false,
+                    tab = tab
+                )
+            }
+        }
     )
 
     private val certificateManager = CertificateManager(
@@ -174,21 +187,73 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         updateDialogState = { dialogManager.updateState(it) },
         getPanelState = { panelState },
         updatePanelState = { panelState = it },
-        onError = { error ->
-            activeTab?.let { tab ->
+        onError = { error, originTabId, generation ->
+            val tab = resolveOriginTab(originTabId, generation)
+            if (tab != null) {
                 dismissSearchForPageReplacement(tab)
                 tab.error = error
             }
         },
-        onCertificateSelected = { url, alias ->
-            activeTab?.updateUrl(url)
-            loadPageRequest(addToHistory = true, identity = RequestIdentity(alias))
+        onCertificateSelected = { url, alias, originTabId, generation, historyVisitId, historyCreated, resumeAddToHistory ->
+            // Apply the chosen identity only to the tab whose load asked for
+            // a certificate, never to the tab active at selection time.
+            val tab = resolveOriginTab(originTabId, generation)
+            if (tab != null) {
+                tab.updateUrl(url)
+                // Resume the ORIGINAL load's history visit (retarget on
+                // redirect) instead of appending a new entry, so a redirect
+                // chain interrupted by cert-required still counts as one
+                // visit and back/forward-origin loads keep the forward stack.
+                loadPageRequest(
+                    addToHistory = resumeAddToHistory,
+                    identity = RequestIdentity(alias),
+                    tab = tab,
+                    historyAddition = historyVisitId?.let { HistoryAddition(it, historyCreated) }
+                )
+            }
         }
     )
 
     private data class RequestIdentity(val alias: String?)
 
-    private var pendingInputIdentity: RequestIdentity? = null
+    // Identity override captured by an input prompt, keyed by originating tab
+    // id. A null identity means "no override" (auto-match on submit).
+    private data class PendingInputRequest(
+        val generation: Long,
+        val identity: RequestIdentity?
+    )
+
+    private val pendingInputRequests = mutableMapOf<String, PendingInputRequest>()
+
+    // Monotonic load generation per tab. Prompts, certificate requests, and
+    // backoff retries capture the generation of the load that produced them
+    // and are dropped if a newer load has superseded it in that tab.
+    private val loadGenerations = mutableMapOf<String, Long>()
+
+    private fun nextLoadGeneration(tabId: String): Long {
+        val next = (loadGenerations[tabId] ?: 0L) + 1
+        loadGenerations[tabId] = next
+        return next
+    }
+
+    private fun currentLoadGeneration(tabId: String): Long = loadGenerations[tabId] ?: 0L
+
+    /**
+     * Resolve the tab that originated a deferred request (input prompt,
+     * certificate selection, backoff retry, identity-generation result).
+     * Returns null if that tab was closed or superseded by a newer load, so
+     * callers drop the result instead of applying it to the active tab.
+     * An UNBOUND request (originTabId == null) also returns null: producers
+     * are required to pass binding (the manager params have no defaults), so
+     * an unbound value here is a bug and must fail safe (drop) rather than
+     * silently resurrecting the apply-to-active-tab behavior.
+     */
+    private fun resolveOriginTab(originTabId: String?, requestGeneration: Long): TabState? {
+        if (originTabId == null) return null
+        val tab = tabManager.tabs.find { it.id == originTabId } ?: return null
+        if (currentLoadGeneration(originTabId) != requestGeneration) return null
+        return tab
+    }
 
     // Expose manager states
     val tabs get() = tabManager.tabs
@@ -347,6 +412,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val replacesLastTab = closingActiveTab && tabManager.tabs.size == 1
         loadingJobs[tabId]?.cancel()
         loadingJobs.remove(tabId)
+        // Drop deferred requests bound to the closing tab so they can never
+        // be delivered to another tab, and dismiss any dialog showing them.
+        pendingInputRequests.remove(tabId)
+        loadGenerations.remove(tabId)
+        if (dialogManager.getInputPrompt()?.originTabId == tabId) {
+            dialogManager.dismissInputPrompt()
+        }
+        if (dialogState.certificateRequired?.originTabId == tabId) {
+            certificateManager.dismissCertificateRequired()
+        }
+        if (dialogState.backoff?.originTabId == tabId) {
+            dialogManager.cancelBackoff()
+        }
+        if (dialogState.downloadPrompt?.originTabId == tabId) {
+            dialogManager.dismissDownloadPrompt()
+        }
         cancelEmbeddedMediaJobsForTab(tabId)
         if (playerManager.currentMediaKey?.startsWith("${tabId}:") == true) {
             playerManager.release()
@@ -368,6 +449,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private fun loadActiveTabIfNeeded() {
         // Restored background tabs load the first time they become active.
+        // The empty-body check also covers tabs whose displayed page body was
+        // evicted from the shared page cache while in the background: their
+        // title/history/scroll survive, and the page is refetched here.
         val tab = activeTab ?: return
         if (!tab.isLoading && tab.content.isEmpty() && tab.error == null && tab.rawBody == null) {
             loadPage(addToHistory = false, resetAddressDraft = false)
@@ -391,23 +475,39 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val prompt = dialogManager.getInputPrompt() ?: return
         dialogManager.dismissInputPrompt()
 
+        // The answer belongs to the tab that issued the prompt, captured when
+        // the prompt was created -- never to the tab active at submit time.
+        // Remove the pending entry FIRST so every exit path (resolve failure,
+        // generation mismatch) leaves nothing stale behind.
+        val pending = prompt.originTabId?.let { pendingInputRequests.remove(it) }
+        val tab = resolveOriginTab(prompt.originTabId, prompt.requestGeneration) ?: return
+        if (prompt.originTabId != null && pending?.generation != prompt.requestGeneration) return
+        val identity = pending?.identity
+
         val targetUrl = prompt.targetUrl
         val newUrl = GeminiUri.buildInputUrl(targetUrl, userInput)
 
-        val identity = pendingInputIdentity
-        pendingInputIdentity = null
-
         if (prompt.isSensitive) {
-            activeTab?.updateUrl(targetUrl)
-            loadPageRequest(forceReload = true, sensitiveUrl = newUrl, identity = identity)
+            tab.updateUrl(targetUrl)
+            loadPageRequest(forceReload = true, sensitiveUrl = newUrl, identity = identity, tab = tab)
         } else {
-            activeTab?.updateUrl(newUrl)
-            loadPageRequest(addToHistory = true, identity = identity)
+            tab.updateUrl(newUrl)
+            // Resume the visit the originating load created (if any) so a
+            // redirect after the input still coalesces into one visit and a
+            // back/forward-origin prompt doesn't truncate forward history.
+            loadPageRequest(
+                addToHistory = prompt.resumeAddToHistory,
+                identity = identity,
+                tab = tab,
+                historyAddition = prompt.historyVisitId?.let {
+                    HistoryAddition(it, prompt.historyCreatedNewEntry)
+                }
+            )
         }
     }
 
     fun dismissInputPrompt() {
-        pendingInputIdentity = null
+        dialogManager.getInputPrompt()?.originTabId?.let { pendingInputRequests.remove(it) }
         dialogManager.dismissInputPrompt()
     }
 
@@ -437,6 +537,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun confirmDownload() {
         val state = dialogManager.getDownloadPrompt() ?: return
         dialogManager.dismissDownloadPrompt()
+        // A bound download whose tab closed or was superseded is dropped
+        // rather than saved under whatever context is now showing.
+        if (state.originTabId != null &&
+            resolveOriginTab(state.originTabId, state.requestGeneration) == null
+        ) {
+            return
+        }
 
         val result = DownloadUtils.saveToDownloads(
             context = getApplication(),
@@ -480,13 +587,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     return@mapNotNull null
                 }
                 TabSessionState(
-                    entries = window.entries.map { url ->
-                        val scroll = window.scrollPositions[url] ?: tab.getScrollPosition(url)
+                    entries = window.entries.map { entry ->
                         TabHistoryEntrySession(
-                            url = url.trim().ifBlank { settingsManager.getHomePage() },
-                            scrollIndex = scroll.firstVisibleItemIndex,
-                            scrollOffset = scroll.firstVisibleItemScrollOffset,
-                            title = tab.getPageTitle(url)
+                            url = entry.url.trim().ifBlank { settingsManager.getHomePage() },
+                            scrollIndex = entry.scrollPosition.firstVisibleItemIndex,
+                            scrollOffset = entry.scrollPosition.firstVisibleItemScrollOffset,
+                            title = entry.title ?: tab.getPageTitle(entry.url)
                         )
                     },
                     currentIndex = window.currentIndex.coerceIn(0, window.entries.lastIndex)
@@ -664,32 +770,101 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
-    private fun handleSuccess(
+    private data class PreparedGemtext(
+        val rawBody: String,
+        val content: ImmutableList<GeminiContent>,
+        val title: String
+    )
+
+    private fun buildPreparedGemtext(bodyString: String, baseUrl: String): PreparedGemtext {
+        val parsedContent = GeminiParser.parse(bodyString, baseUrl = baseUrl).toImmutableList()
+        return PreparedGemtext(
+            rawBody = bodyString,
+            content = parsedContent,
+            title = parsedContent.filterIsInstance<GeminiContent.Heading>()
+                .firstOrNull { it.level == 1 && it.text.isNotBlank() }?.text
+                ?: pageTitleFromUrl(baseUrl)
+        )
+    }
+
+    private suspend fun prepareGemtext(body: ByteArray?, baseUrl: String): PreparedGemtext =
+        withContext(Dispatchers.Default) {
+            buildPreparedGemtext(body?.toString(Charsets.UTF_8) ?: "", baseUrl)
+        }
+
+    private suspend fun prepareGemtext(bodyText: String, baseUrl: String): PreparedGemtext =
+        withContext(Dispatchers.Default) { buildPreparedGemtext(bodyText, baseUrl) }
+
+    /**
+     * One redirect policy for every success path (direct, certificate-warning,
+     * cert/input resumes): the visit the load already created/reused adopts
+     * the final URL in place. Appending the final URL as a new entry for a
+     * REUSED current entry (self-reopen that redirects) corrupts history —
+     * a later Back reloads the chain and retargets that entry too, yielding
+     * adjacent duplicates. Replace-in-place is the single consistent rule.
+     */
+    private fun retargetHistoryAfterRedirect(
+        tab: TabState,
+        finalUrl: String,
+        addToHistory: Boolean,
+        historyVisit: HistoryAddition?
+    ) {
+        when {
+            historyVisit != null -> tab.replaceHistoryVisitUrl(historyVisit.visitId, finalUrl)
+            addToHistory -> tab.addToHistory(finalUrl)
+            else -> tab.replaceCurrentHistoryUrl(finalUrl)
+        }
+    }
+
+    private suspend fun handleSuccess(
         result: FetchResult.Success,
         tab: TabState,
         targetUrl: String,
         addToHistory: Boolean,
-        sensitive: Boolean
+        sensitive: Boolean,
+        historyVisit: HistoryAddition? = null,
+        requestGeneration: Long
     ) {
-        dismissSearchForPageReplacement(tab)
         val response = result.response
         val finalUrl = result.finalUrl
+        val mimeType = response.meta.lowercase().split(";").first().trim()
+
+        // Decode/parse off the main thread, before mutating tab state, so a load that is
+        // superseded while parsing can be discarded without touching the current page.
+        val preparedGemtext = if (mimeType == "text/gemini" || mimeType.isEmpty()) {
+            prepareGemtext(response.body, finalUrl)
+        } else {
+            null
+        }
+        val preparedTextBody = if (preparedGemtext == null && mimeType.startsWith("text/")) {
+            withContext(Dispatchers.Default) { response.body?.toString(Charsets.UTF_8) ?: "" }
+        } else {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        if (loadingJobs[tab.id] != currentCoroutineContext()[Job]) {
+            throw CancellationException("Page load superseded")
+        }
+        // Only now — past the supersession guard — may a still-live load
+        // mutate state (Find dismissal included; doing it before the guard
+        // killed Find the user reopened on the still-displayed page).
+        dismissSearchForPageReplacement(tab)
 
         if (finalUrl != targetUrl) {
             tab.updateUrl(finalUrl)
-            if (addToHistory) {
-                tab.addToHistory(finalUrl)
-            }
+            // The redirect chain is one visit: retarget the entry created for the
+            // requested URL (or the current back/forward entry) to the final URL
+            // instead of appending a second entry the user would Back through.
+            // (Sensitive loads mask finalUrl to the requested URL, so never enter here.)
+            retargetHistoryAfterRedirect(tab, finalUrl, addToHistory, historyVisit)
         }
         tab.capsuleIdentity = CapsuleIdentityGenerator.fromUrl(finalUrl)
 
-        val mimeType = response.meta.lowercase().split(";").first().trim()
         when {
             mimeType.startsWith("image/") -> handleImageResponse(response, tab, finalUrl, mimeType)
-            mimeType == "text/gemini" || mimeType.isEmpty() ->
-                handleGemtextResponse(response, tab, finalUrl)
-            mimeType.startsWith("text/") -> handleTextResponse(response, tab, finalUrl, mimeType)
-            else -> handleDownloadResponse(response, tab, finalUrl, mimeType)
+            preparedGemtext != null -> handleGemtextResponse(preparedGemtext, tab)
+            preparedTextBody != null -> handleTextResponse(preparedTextBody, tab, finalUrl, mimeType)
+            else -> handleDownloadResponse(response, tab, finalUrl, mimeType, requestGeneration)
         }
 
         tab.updateDisplayedUrl(finalUrl, result.serverCertInfo)
@@ -699,7 +874,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             finalUrl, tab.content, tab.rawBody, tab.title, tab.capsuleIdentity, result.serverCertInfo
         )
         if (!addToHistory && finalUrl != targetUrl) {
-            // Reloads retain the requested URL in the history window.
+            // The history visit now carries finalUrl; keep the requested URL's
+            // title in the fallback map for any other visit to it.
             tab.rememberPageTitle(targetUrl, tab.title)
         }
         schedulePersistTabSession()
@@ -727,23 +903,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tab.title = finalUrl.substringAfterLast("/").ifEmpty { "Image" }
     }
 
-    private fun handleGemtextResponse(response: GeminiResponse, tab: TabState, finalUrl: String) {
-        val bodyString = response.body?.toString(Charsets.UTF_8) ?: ""
-        tab.rawBody = bodyString
-        val parsedContent = GeminiParser.parse(bodyString, baseUrl = finalUrl).toImmutableList()
-        tab.content = parsedContent
-        tab.title = parsedContent.filterIsInstance<GeminiContent.Heading>()
-            .firstOrNull { it.level == 1 && it.text.isNotBlank() }?.text
-            ?: pageTitleFromUrl(finalUrl)
+    private fun handleGemtextResponse(prepared: PreparedGemtext, tab: TabState) {
+        tab.rawBody = prepared.rawBody
+        tab.content = prepared.content
+        tab.title = prepared.title
     }
 
     private fun handleTextResponse(
-        response: GeminiResponse,
+        bodyString: String,
         tab: TabState,
         finalUrl: String,
         mimeType: String
     ) {
-        val bodyString = response.body?.toString(Charsets.UTF_8) ?: ""
         tab.rawBody = bodyString
         tab.content = listOf(
             GeminiContent.Preformatted(id = 0, text = bodyString, alt = mimeType)
@@ -755,7 +926,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         response: GeminiResponse,
         tab: TabState,
         finalUrl: String,
-        mimeType: String
+        mimeType: String,
+        requestGeneration: Long
     ) {
         val data = response.body ?: ByteArray(0)
         val fileName = DownloadUtils.suggestFileName(finalUrl, mimeType)
@@ -764,7 +936,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 url = finalUrl,
                 fileName = fileName,
                 mimeType = mimeType,
-                data = data
+                data = data,
+                originTabId = tab.id,
+                requestGeneration = requestGeneration
             )
         )
         tab.content = listOf(
@@ -798,14 +972,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         forceReload: Boolean = false,
         resetAddressDraft: Boolean = true,
         sensitiveUrl: String? = null,
-        identity: RequestIdentity? = null
+        identity: RequestIdentity? = null,
+        // Explicit target for deferred requests (input submit, certificate
+        // selection, backoff retry) whose originating tab may no longer be
+        // active. Defaults to the active tab for immediate navigations.
+        tab: TabState? = null,
+        // Resume of a deferred request (cert/input): the visit the original
+        // load created/reused. When set, no eager history entry is added;
+        // redirect success retargets this visit instead.
+        historyAddition: HistoryAddition? = null
     ) {
-        val currentTab = activeTab ?: return
-        if (resetAddressDraft) {
+        val currentTab = tab ?: activeTab ?: return
+        // Only foreground navigations reset the (global) address draft; a
+        // background tab's deferred load must not clobber it.
+        if (resetAddressDraft && currentTab.id == activeTabId) {
             addressNavigationGeneration++
             historyManager.clearAutocomplete()
         }
         val tabId = currentTab.id
+        val requestGeneration = nextLoadGeneration(tabId)
+        // This load supersedes any prompt that load was waiting on: drop its
+        // pending identity so it can't linger or be submitted late. (Deferred
+        // resumes already removed their own pending entry before calling.)
+        pendingInputRequests.remove(tabId)
 
         loadingJobs[tabId]?.cancel()
         cancelEmbeddedMediaJobsForTab(tabId)
@@ -828,11 +1017,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
             if (targetUrl != currentTab.displayedUrl) dismissSearchForPageReplacement(currentTab)
 
-            if (addToHistory) {
-                currentTab.addToHistory(targetUrl)
-                schedulePersistTabSession()
-            } else {
-                currentTab.updateUrl(targetUrl)
+            var historyVisit: HistoryAddition? = when {
+                // Deferred resume: visit already exists from the original load.
+                historyAddition != null -> historyAddition
+                addToHistory -> {
+                    val addition = currentTab.addToHistory(targetUrl)
+                    schedulePersistTabSession()
+                    addition
+                }
+                else -> {
+                    currentTab.updateUrl(targetUrl)
+                    null
+                }
             }
 
             /*
@@ -842,24 +1038,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (isLocalPage) {
                 currentTab.clearServerCertInfo()
                 try {
+                    currentTab.isLoading = true
                     if (forceReload) {
-                        currentTab.isLoading = true
                         currentTab.error = null
-                        yield()
                     }
-                    val localContent = loadLocalPage(targetUrl)
+                    val localContent = withContext(Dispatchers.IO) { loadLocalPage(targetUrl) }
+                    val prepared = localContent?.let { prepareGemtext(it, targetUrl) }
+                    ensureActive()
+                    if (loadingJobs[tabId] != coroutineContext[Job]) {
+                        throw CancellationException("Page load superseded")
+                    }
                     dismissSearchForPageReplacement(currentTab)
                     currentTab.capsuleIdentity = CapsuleIdentityGenerator.fromUrl(targetUrl)
-                    if (localContent != null) {
-                        currentTab.rawBody = localContent
-                        val parsedContent = GeminiParser.parse(
-                            localContent,
-                            baseUrl = targetUrl
-                        ).toImmutableList()
-                        currentTab.content = parsedContent
-                        currentTab.title = parsedContent.filterIsInstance<GeminiContent.Heading>()
-                            .firstOrNull { it.level == 1 && it.text.isNotBlank() }?.text
-                            ?: pageTitleFromUrl(targetUrl)
+                    if (prepared != null) {
+                        currentTab.rawBody = prepared.rawBody
+                        currentTab.content = prepared.content
+                        currentTab.title = prepared.title
                         currentTab.error = null
                         currentTab.updateDisplayedUrl(targetUrl)
                         currentTab.cachePage(
@@ -879,6 +1073,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         ))
                     }
                     return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Mirror the remote path: a local parse failure shows an
+                    // error page instead of crashing, unless superseded.
+                    currentCoroutineContext().ensureActive()
+                    if (loadingJobs[tabId] != currentCoroutineContext()[Job]) {
+                        throw CancellationException("Page load superseded")
+                    }
+                    handleLoadError(
+                        currentTab, targetUrl, GeminiError(
+                            statusCode = 0,
+                            message = e.message ?: "Local page failed to load",
+                            isTemporary = true,
+                            canRetry = true
+                        )
+                    )
                 } finally {
                     if (loadingJobs[tabId] == coroutineContext[Job]) {
                         currentTab.isLoading = false
@@ -888,6 +1099,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
 
             if (!addToHistory && !forceReload) {
+                // Null means absent or evicted from the shared bounded cache;
+                // fall through and refetch rather than applying a stale body.
                 val cached = currentTab.getCachedPage(targetUrl)
                 if (cached != null) {
                     try {
@@ -923,13 +1136,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
                 when (result) {
                     is FetchResult.Success -> handleSuccess(
-                        result, currentTab, targetUrl, addToHistory, sensitive = sensitiveUrl != null
+                        result, currentTab, targetUrl, addToHistory,
+                        sensitive = sensitiveUrl != null, historyVisit = historyVisit,
+                        requestGeneration = requestGeneration
                     )
 
                     is FetchResult.InputRequired -> {
-                        pendingInputIdentity = result.identity
+                        pendingInputRequests[currentTab.id] = PendingInputRequest(
+                            generation = requestGeneration,
+                            identity = result.identity
+                        )
                         dialogManager.showInputPrompt(
-                            result.promptText, result.targetUrl, result.isSensitive
+                            result.promptText, result.targetUrl, result.isSensitive,
+                            originTabId = currentTab.id,
+                            requestGeneration = requestGeneration,
+                            historyVisitId = historyVisit?.visitId ?: currentTab.currentHistoryVisitId(),
+                            historyCreatedNewEntry = historyVisit?.createdNewEntry ?: false,
+                            resumeAddToHistory = addToHistory
                         )
                     }
 
@@ -937,7 +1160,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         val warning = result.interstitial
                         val pendingUrl = warning.pendingUrl
                         if (currentTab.url != pendingUrl) {
-                            if (addToHistory) currentTab.addToHistory(pendingUrl) else currentTab.updateUrl(pendingUrl)
+                            // Same single-visit coalescing as a successful redirect:
+                            // the pending (final) hop replaces the requested URL.
+                            retargetHistoryAfterRedirect(currentTab, pendingUrl, addToHistory, historyVisit)
                         }
                         handleLoadError(currentTab, pendingUrl, GeminiError(
                             statusCode = 0,
@@ -948,10 +1173,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         ))
                     }
                     is FetchResult.CertificateRequired -> certificateManager.showCertificateRequired(
-                        result.statusCode, result.meta, result.url
+                        result.statusCode, result.meta, result.url,
+                        originTabId = currentTab.id,
+                        requestGeneration = requestGeneration,
+                        historyVisitId = historyVisit?.visitId ?: currentTab.currentHistoryVisitId(),
+                        historyCreatedNewEntry = historyVisit?.createdNewEntry ?: false,
+                        resumeAddToHistory = addToHistory
                     )
 
-                    is FetchResult.SlowDown -> dialogManager.showBackoff(result.url, result.meta)
+                    is FetchResult.SlowDown -> dialogManager.showBackoff(
+                        result.url, result.meta,
+                        originTabId = currentTab.id,
+                        requestGeneration = requestGeneration
+                    )
                     is FetchResult.Error -> {
                         val shouldOfferIdentity = result.error.statusCode == 51 &&
                                 selectedAlias == null &&
@@ -960,7 +1194,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             certificateManager.showCertificateRequired(
                                 statusCode = 60,
                                 meta = "This resource may require a client certificate. Select an identity to try.",
-                                url = targetUrl
+                                url = targetUrl,
+                                originTabId = currentTab.id,
+                                requestGeneration = requestGeneration,
+                                historyVisitId = historyVisit?.visitId ?: currentTab.currentHistoryVisitId(),
+                                historyCreatedNewEntry = historyVisit?.createdNewEntry ?: false,
+                                resumeAddToHistory = addToHistory
                             )
                         } else {
                             handleLoadError(currentTab, targetUrl, result.error)
@@ -971,6 +1210,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 // Don't treat cancellation as an error - just let it propagate
                 throw e
             } catch (e: Exception) {
+                // A failure racing supersession must not clobber the newer
+                // load's page with this load's error state.
+                currentCoroutineContext().ensureActive()
+                if (loadingJobs[tabId] != currentCoroutineContext()[Job]) {
+                    throw CancellationException("Page load superseded")
+                }
                 handleLoadError(
                     currentTab, targetUrl, GeminiError(
                         statusCode = 0,
@@ -1007,11 +1252,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
             val isGemini = scheme == null || scheme == "gemini"
             if (requiresInput && isGemini) {
-                pendingInputIdentity = null
+                val generation = currentLoadGeneration(currentTab.id)
+                pendingInputRequests[currentTab.id] = PendingInputRequest(
+                    generation = generation,
+                    identity = null
+                )
                 dialogManager.showInputPrompt(
                     promptText = "Input required",
                     targetUrl = resolvedUrl,
-                    isSensitive = false
+                    isSensitive = false,
+                    originTabId = currentTab.id,
+                    requestGeneration = generation
                 )
                 return
             }
@@ -1131,12 +1382,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectCertificate(certificate: ClientCertificate) {
         val state = dialogManager.getState().certificateRequired ?: return
-        certificateManager.selectCertificate(certificate, state.url)
+        certificateManager.selectCertificate(
+            certificate, state.url, state.originTabId, state.requestGeneration,
+            state.historyVisitId, state.historyCreatedNewEntry, state.resumeAddToHistory
+        )
     }
 
     fun showCertificateGenerationDialog() = certificateManager.showGenerationDialog()
     fun dismissCertificateGenerationDialog() = certificateManager.dismissGenerationDialog()
-    fun generateIdentity(params: IdentityParams) = certificateManager.generateIdentity(params)
+    fun generateIdentity(params: IdentityParams) {
+        // Bind the (asynchronous) generation to the tab active now; if a
+        // certificate-required request is pending, CertificateManager
+        // prefers that request's originating tab/generation.
+        val tab = activeTab
+        certificateManager.generateIdentity(
+            params,
+            originTabId = tab?.id,
+            requestGeneration = tab?.let { currentLoadGeneration(it.id) } ?: 0L
+        )
+    }
 
     fun showIdentityMenuSheet() = certificateManager.showIdentityMenu()
     fun dismissIdentityMenu() = certificateManager.dismissIdentityMenu()
@@ -1330,7 +1594,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 ) { item ->
                     item.copy(
                         state = GeminiContent.EmbeddedMediaState.LOADING,
-                        errorMessage = null
+                        errorMessage = null,
+                        downloadProgress = null
                     )
                 }
                 if (!markedLoading) {
@@ -1349,7 +1614,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 ) { item ->
                     item.copy(
                         state = GeminiContent.EmbeddedMediaState.ERROR,
-                        errorMessage = e.message ?: "Unknown error"
+                        errorMessage = e.message ?: "Unknown error",
+                        downloadProgress = null
                     )
                 }
             } finally {
@@ -1385,13 +1651,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 File.createTempFile("media_", ".tmp", cacheDir).also { fileToDelete = it }
             }
             var lastReportedBytes = 0L
+            var lastReportedAtMs: Long? = null
             when (val result = fetchEmbeddedMediaWithRedirects(
                 initialUrl = resolvedUrl,
                 certAlias = certAlias,
                 outputFile = tempFile,
                 onProgress = { bytesRead ->
-                    if (bytesRead - lastReportedBytes >= 16384L) {
+                    // At most one progress-driven recomposition per 250ms (and per 16KiB);
+                    // dropped ticks are superseded by a later tick or the terminal
+                    // LOADED/ERROR update below, which clears downloadProgress.
+                    val nowMs = SystemClock.uptimeMillis()
+                    val lastAtMs = lastReportedAtMs
+                    if (bytesRead - lastReportedBytes >= 16384L &&
+                        (lastAtMs == null || nowMs - lastAtMs >= 250L)
+                    ) {
                         lastReportedBytes = bytesRead
+                        lastReportedAtMs = nowMs
                         viewModelScope.launch(Dispatchers.Main.immediate) {
                             updateEmbeddedMedia(
                                 tab = tab,
@@ -1475,7 +1750,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     ) { item ->
                         item.copy(
                             state = GeminiContent.EmbeddedMediaState.ERROR,
-                            errorMessage = result.message
+                            errorMessage = result.message,
+                            downloadProgress = null
                         )
                     }
                 }

@@ -613,8 +613,11 @@ private fun GeminiContentList(
     val contentBackground = capsuleStyle?.backgroundColor
         ?: MaterialTheme.colorScheme.background
     val currentPageUrl = tab.displayedUrl
-    val listState = remember(tab.id, currentPageUrl) {
-        val scrollPosition = tab.getScrollPosition(currentPageUrl)
+    // Key list state by the displayed visit, not just its URL, so two visits to
+    // the same URL restore (and save) their own scroll positions independently.
+    val currentVisitId = tab.displayedHistoryVisitId
+    val listState = remember(tab.id, currentVisitId, currentPageUrl) {
+        val scrollPosition = tab.getScrollPositionForVisit(currentVisitId, currentPageUrl)
         LazyListState(
             firstVisibleItemIndex = scrollPosition.firstVisibleItemIndex,
             firstVisibleItemScrollOffset = scrollPosition.firstVisibleItemScrollOffset
@@ -623,13 +626,14 @@ private fun GeminiContentList(
     val pullToRefreshState = rememberPullToRefreshState()
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(tab.id, currentPageUrl, listState) {
+    LaunchedEffect(tab.id, currentVisitId, currentPageUrl, listState) {
         snapshotFlow {
             listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
         }
             .distinctUntilChanged()
             .collectLatest { (index, offset) ->
-                tab.saveScrollPosition(
+                tab.saveScrollPositionForVisit(
+                    visitId = currentVisitId,
                     pageUrl = currentPageUrl,
                     firstVisibleItemIndex = index,
                     firstVisibleItemScrollOffset = offset

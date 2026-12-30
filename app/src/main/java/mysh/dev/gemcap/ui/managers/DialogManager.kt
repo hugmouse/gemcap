@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import mysh.dev.gemcap.domain.BackoffState
 import mysh.dev.gemcap.domain.DownloadPromptState
 import mysh.dev.gemcap.domain.InputPromptState
 import mysh.dev.gemcap.network.BackoffManager
@@ -15,7 +16,9 @@ import mysh.dev.gemcap.ui.model.DialogState
 class DialogManager(
     private val backoffManager: BackoffManager,
     private val scope: CoroutineScope,
-    private val onBackoffExpired: (String) -> Unit
+    // (url, originTabId, requestGeneration) captured when the backoff began,
+    // so the automatic retry targets the originating tab, not the active one.
+    private val onBackoffExpired: (String, String?, Long) -> Unit
 ) {
     var dialogState by mutableStateOf(DialogState())
         private set
@@ -29,12 +32,28 @@ class DialogManager(
     }
 
     // Input prompts
-    fun showInputPrompt(promptText: String, targetUrl: String, isSensitive: Boolean) {
+    fun showInputPrompt(
+        promptText: String,
+        targetUrl: String,
+        isSensitive: Boolean,
+        // Required (no defaults): an unbound prompt must be a compile error,
+        // not a silent fall back to the active tab at submit time.
+        originTabId: String?,
+        requestGeneration: Long,
+        historyVisitId: String? = null,
+        historyCreatedNewEntry: Boolean = false,
+        resumeAddToHistory: Boolean = true
+    ) {
         dialogState = dialogState.copy(
             inputPrompt = InputPromptState(
                 promptText = promptText,
                 targetUrl = targetUrl,
-                isSensitive = isSensitive
+                isSensitive = isSensitive,
+                originTabId = originTabId,
+                requestGeneration = requestGeneration,
+                historyVisitId = historyVisitId,
+                historyCreatedNewEntry = historyCreatedNewEntry,
+                resumeAddToHistory = resumeAddToHistory
             )
         )
     }
@@ -65,21 +84,36 @@ class DialogManager(
     }
 
     // Backoff handling
-    fun showBackoff(url: String, meta: String) {
-        val newBackoffState = backoffManager.recordBackoff(url, meta)
+    fun showBackoff(
+        url: String,
+        meta: String,
+        originTabId: String?,
+        requestGeneration: Long
+    ) {
+        // BackoffManager state is keyed by URL only; bind the originating
+        // tab/generation onto the copy shown (and retried) from here.
+        val newBackoffState = backoffManager.recordBackoff(url, meta).copy(
+            originTabId = originTabId,
+            requestGeneration = requestGeneration
+        )
         dialogState = dialogState.copy(backoff = newBackoffState)
-        startBackoffCountdown(url)
+        startBackoffCountdown(url, newBackoffState)
     }
 
-    private fun startBackoffCountdown(url: String) {
+    private fun startBackoffCountdown(url: String, boundState: BackoffState) {
         backoffCountdownJob?.cancel()
         backoffCountdownJob = scope.launch {
             while (backoffManager.getBackoffState(url) != null) {
-                dialogState = dialogState.copy(backoff = backoffManager.getBackoffState(url))
+                dialogState = dialogState.copy(
+                    backoff = backoffManager.getBackoffState(url)?.copy(
+                        originTabId = boundState.originTabId,
+                        requestGeneration = boundState.requestGeneration
+                    )
+                )
                 delay(1000)
             }
             dialogState = dialogState.copy(backoff = null)
-            onBackoffExpired(url)
+            onBackoffExpired(url, boundState.originTabId, boundState.requestGeneration)
         }
     }
 

@@ -25,7 +25,13 @@ fun InputPromptDialog(
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var inputText by remember { mutableStateOf("") }
+    // Keyed by the prompt's origin: this dialog state is single-instance, so a
+    // background tab's prompt can replace the visible one in the same slot.
+    // Without the key, typed text (including a masked sensitive password)
+    // would carry over into the replacing prompt and be sent to its tab.
+    var inputText by remember(promptState.originTabId, promptState.requestGeneration, promptState.targetUrl) {
+        mutableStateOf("")
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,

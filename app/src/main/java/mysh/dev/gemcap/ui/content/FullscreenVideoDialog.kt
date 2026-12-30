@@ -17,6 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -153,14 +154,35 @@ private fun FullscreenProgressSlider(
     var sliderPosition by remember { mutableFloatStateOf(0f) }
     var isSeeking by remember { mutableStateOf(false) }
 
+    // Publish slider movements at most every 250ms and only when changed;
+    // playback-state events refresh immediately so completion is not delayed.
+    fun refreshSliderPosition() {
+        if (!isSeeking) {
+            val duration = player.duration.coerceAtLeast(1L)
+            val position = player.currentPosition
+            val next = (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+            if (next != sliderPosition) {
+                sliderPosition = next
+            }
+        }
+    }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                refreshSliderPosition()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                refreshSliderPosition()
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
     LaunchedEffect(player) {
         while (isActive) {
-            if (!isSeeking) {
-                val duration = player.duration.coerceAtLeast(1L)
-                val position = player.currentPosition
-                sliderPosition = (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-            }
-            delay(200L)
+            refreshSliderPosition()
+            delay(250L)
         }
     }
 

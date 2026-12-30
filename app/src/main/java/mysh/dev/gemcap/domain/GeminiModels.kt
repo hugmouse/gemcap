@@ -134,7 +134,16 @@ sealed class GeminiContent {
 data class InputPromptState(
     val promptText: String,
     val targetUrl: String,
-    val isSensitive: Boolean  // true for status 11
+    val isSensitive: Boolean,  // true for status 11
+    // Tab (and load generation) that originated this prompt. The result must
+    // be applied to that tab only, never to whichever tab is active later.
+    val originTabId: String? = null,
+    val requestGeneration: Long = 0L,
+    // History visit this prompt resumes (see CertificateRequiredState). Null
+    // visit id means the submit starts a fresh visit via addToHistory.
+    val historyVisitId: String? = null,
+    val historyCreatedNewEntry: Boolean = false,
+    val resumeAddToHistory: Boolean = true
 )
 
 data class GeminiError(
@@ -166,7 +175,12 @@ data class DownloadPromptState(
     val url: String,
     val fileName: String,
     val mimeType: String,
-    val data: ByteArray
+    val data: ByteArray,
+    // Tab (and load generation) that produced this download, so closing or
+    // superseding that tab dismisses the prompt instead of saving its data
+    // under an unrelated context.
+    val originTabId: String? = null,
+    val requestGeneration: Long = 0L
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -188,7 +202,11 @@ data class BackoffState(
     val url: String,                    // URL that triggered the backoff
     val retryAtMillis: Long,            // When we can retry (System.currentTimeMillis based)
     val retryCount: Int,                // Number of retries attempted
-    val serverSuggestedDelay: Int?      // Delay from server meta (if parseable)
+    val serverSuggestedDelay: Int?,     // Delay from server meta (if parseable)
+    // Tab (and load generation) that originated this backoff. The automatic
+    // retry on expiry must reload that tab only.
+    val originTabId: String? = null,
+    val requestGeneration: Long = 0L
 ) {
     val remainingSeconds: Int
         get() = ((retryAtMillis - System.currentTimeMillis()) / 1000).coerceAtLeast(0).toInt()

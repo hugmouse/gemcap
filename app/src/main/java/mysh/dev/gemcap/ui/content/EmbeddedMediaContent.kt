@@ -877,6 +877,8 @@ private fun VideoControls(player: Player, contentColor: Color) {
     }
 }
 
+private const val PLAYBACK_SNAPSHOT_POLL_INTERVAL_MS = 250L
+
 /**
  * A single-poll playback snapshot so the slider and timestamp always render from the same tick.
  */
@@ -887,17 +889,45 @@ private data class PlaybackSnapshot(
 
 @Composable
 private fun rememberPlaybackSnapshot(player: Player): PlaybackSnapshot {
-    var snapshot by remember { mutableStateOf(PlaybackSnapshot()) }
-    LaunchedEffect(player) {
-        while (isActive) {
-            snapshot = PlaybackSnapshot(
+    val snapshotState = remember(player) {
+        mutableStateOf(
+            PlaybackSnapshot(
                 currentPositionMs = player.currentPosition,
                 durationMs = player.duration.coerceAtLeast(0L),
             )
-            delay(200L)
+        )
+    }
+    // Only publish when position/duration actually changed; playback-state and
+    // is-playing events refresh immediately so completion is not delayed by polling.
+    fun refreshSnapshot() {
+        val next = PlaybackSnapshot(
+            currentPositionMs = player.currentPosition,
+            durationMs = player.duration.coerceAtLeast(0L),
+        )
+        if (next != snapshotState.value) {
+            snapshotState.value = next
         }
     }
-    return snapshot
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                refreshSnapshot()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                refreshSnapshot()
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+    LaunchedEffect(player) {
+        while (isActive) {
+            refreshSnapshot()
+            delay(PLAYBACK_SNAPSHOT_POLL_INTERVAL_MS)
+        }
+    }
+    return snapshotState.value
 }
 
 /**

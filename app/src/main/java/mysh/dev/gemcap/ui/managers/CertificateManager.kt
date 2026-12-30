@@ -34,8 +34,18 @@ class CertificateManager(
     private val updateDialogState: (DialogState) -> Unit,
     private val getPanelState: () -> PanelState,
     private val updatePanelState: (PanelState) -> Unit,
-    private val onError: (GeminiError) -> Unit,
-    private val onCertificateSelected: ((url: String, alias: String) -> Unit)? = null
+    // onError reports failures to the tab that originated the request
+    // (originTabId + requestGeneration), not whichever tab is active later.
+    private val onError: (GeminiError, String?, Long) -> Unit,
+    private val onCertificateSelected: ((
+        url: String,
+        alias: String,
+        originTabId: String?,
+        requestGeneration: Long,
+        historyVisitId: String?,
+        historyCreatedNewEntry: Boolean,
+        resumeAddToHistory: Boolean
+    ) -> Unit)? = null
 ) {
     var certificateState by mutableStateOf(CertificateState())
         private set
@@ -72,12 +82,32 @@ class CertificateManager(
     }
 
     // Certificate selection for auth
-    fun selectCertificate(certificate: ClientCertificate, url: String) {
+    fun selectCertificate(
+        certificate: ClientCertificate,
+        url: String,
+        originTabId: String?,
+        requestGeneration: Long,
+        historyVisitId: String? = null,
+        historyCreatedNewEntry: Boolean = false,
+        resumeAddToHistory: Boolean = true
+    ) {
         dismissCertificateRequired()
-        onCertificateSelected?.invoke(url, certificate.alias)
+        onCertificateSelected?.invoke(
+            url, certificate.alias, originTabId, requestGeneration,
+            historyVisitId, historyCreatedNewEntry, resumeAddToHistory
+        )
     }
 
-    fun showCertificateRequired(statusCode: Int, meta: String, url: String) {
+    fun showCertificateRequired(
+        statusCode: Int,
+        meta: String,
+        url: String,
+        originTabId: String?,
+        requestGeneration: Long,
+        historyVisitId: String? = null,
+        historyCreatedNewEntry: Boolean = false,
+        resumeAddToHistory: Boolean = true
+    ) {
         val host = GeminiUri.host(url)
         val path = GeminiUri.path(url)
         // Show all active, non-expired certs so user can pick any identity
@@ -92,7 +122,12 @@ class CertificateManager(
                     url = url,
                     host = host,
                     path = path,
-                    matchingCertificates = allActiveCerts
+                    matchingCertificates = allActiveCerts,
+                    originTabId = originTabId,
+                    requestGeneration = requestGeneration,
+                    historyVisitId = historyVisitId,
+                    historyCreatedNewEntry = historyCreatedNewEntry,
+                    resumeAddToHistory = resumeAddToHistory
                 )
             )
         )
@@ -111,8 +146,18 @@ class CertificateManager(
         updatePanelState(getPanelState().copy(showCertificateGeneration = false))
     }
 
-    fun generateIdentity(params: IdentityParams) {
-        val hasPendingCertRequired = getDialogState().certificateRequired != null
+    fun generateIdentity(
+        params: IdentityParams,
+        originTabId: String?,
+        requestGeneration: Long
+    ) {
+        // Capture the pending certificate request, with its originating tab,
+        // now. Generation is asynchronous: re-reading the global dialog state
+        // (or the active tab) on completion could apply the new identity to a
+        // different tab's request.
+        val pendingAtStart = getDialogState().certificateRequired
+        val effectiveTabId = pendingAtStart?.originTabId ?: originTabId
+        val effectiveGeneration = pendingAtStart?.requestGeneration ?: requestGeneration
 
         updatePanelState(
             getPanelState().copy(
@@ -126,11 +171,20 @@ class CertificateManager(
                 val newCert = certGenerator.generateCertificate(params)
                 refresh()
 
-                // If we were in a cert-required flow, auto-select the new cert
-                if (hasPendingCertRequired) {
-                    val certReqState = getDialogState().certificateRequired
-                    if (certReqState != null) {
-                        selectCertificate(newCert, certReqState.url)
+                // If we were in a cert-required flow, auto-select the new cert,
+                // but only if that same request is still pending.
+                if (pendingAtStart != null) {
+                    val stillPending = getDialogState().certificateRequired
+                    if (stillPending != null &&
+                        stillPending.originTabId == effectiveTabId &&
+                        stillPending.requestGeneration == effectiveGeneration
+                    ) {
+                        selectCertificate(
+                            newCert, pendingAtStart.url, effectiveTabId, effectiveGeneration,
+                            pendingAtStart.historyVisitId,
+                            pendingAtStart.historyCreatedNewEntry,
+                            pendingAtStart.resumeAddToHistory
+                        )
                     }
                 }
             } catch (e: Exception) {
@@ -141,7 +195,9 @@ class CertificateManager(
                         message = "Failed to generate identity: ${e.message}",
                         isTemporary = false,
                         canRetry = false
-                    )
+                    ),
+                    effectiveTabId,
+                    effectiveGeneration
                 )
             }
         }

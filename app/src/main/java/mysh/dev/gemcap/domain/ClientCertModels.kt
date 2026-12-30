@@ -101,7 +101,18 @@ data class CertificateRequiredState(
     val url: String,                // URL that requires cert
     val host: String,               // Host for scope matching
     val path: String,               // Path for scope matching
-    val matchingCertificates: List<ClientCertificate>  // Certs that match scope
+    val matchingCertificates: List<ClientCertificate>,  // Certs that match scope
+    // Tab (and load generation) that originated this request. The selected
+    // certificate must be retried in that tab only.
+    val originTabId: String? = null,
+    val requestGeneration: Long = 0L,
+    // History visit the original load created/reused, plus whether resuming
+    // it should record global history. Carrying these lets a certificate
+    // resume RETARGET that visit on redirect (one visit) instead of appending
+    // a second entry and truncating forward history.
+    val historyVisitId: String? = null,
+    val historyCreatedNewEntry: Boolean = false,
+    val resumeAddToHistory: Boolean = true
 ) {
     val title: String
         get() = when (statusCode) {

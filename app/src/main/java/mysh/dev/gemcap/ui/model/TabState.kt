@@ -15,12 +15,15 @@ import mysh.dev.gemcap.domain.GeminiConstants.GEMTEXT_URL
 import mysh.dev.gemcap.domain.GeminiConstants.HOME_URL
 import mysh.dev.gemcap.domain.GeminiError
 import mysh.dev.gemcap.domain.ServerCertInfo
+import java.io.File
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Cached page data for instant back/forward navigation.
+ * Cached page data for instant back/forward navigation. Bodies are held by
+ * the shared [GlobalPageBodyCache]; the title also survives body eviction in
+ * [TabState]'s separate title store.
  */
 data class PageCache(
     val content: ImmutableList<GeminiContent>,
@@ -34,10 +37,34 @@ data class ScrollPosition(
     val firstVisibleItemIndex: Int = 0,
     val firstVisibleItemScrollOffset: Int = 0
 )
+/**
+ * One visit in a tab's back/forward history. Visits are distinguished by identity,
+ * not URL, so repeat visits to the same URL each keep their own scroll and title.
+ * [url] is mutable because a redirect chain retargets its single visit to the
+ * final URL instead of adding an entry per hop.
+ */
+data class HistoryVisit(
+    val id: String = UUID.randomUUID().toString(),
+    var url: String,
+    var scrollPosition: ScrollPosition = ScrollPosition(),
+    var title: String? = null
+)
+
+/** Result of [TabState.addToHistory]: the visit for the request, and whether it was newly appended. */
+data class HistoryAddition(
+    val visitId: String,
+    val createdNewEntry: Boolean
+)
+
+data class PersistedHistoryEntry(
+    val url: String,
+    val scrollPosition: ScrollPosition,
+    val title: String? = null
+)
+
 data class PersistedHistoryWindow(
-    val entries: List<String>,
-    val currentIndex: Int,
-    val scrollPositions: Map<String, ScrollPosition>
+    val entries: List<PersistedHistoryEntry>,
+    val currentIndex: Int
 )
 
 internal fun pageTitleFromUrl(url: String): String = when (url) {
@@ -84,31 +111,64 @@ class TabState(
 
     // History management - historyIndex is observable for BackHandler to work properly
     // and history is accessed from multiple coroutine contexts
-    private val history = Collections.synchronizedList(mutableListOf<String>())
+    private val history = Collections.synchronizedList(mutableListOf<HistoryVisit>())
     private var historyIndex by mutableIntStateOf(-1)
 
-    // Page cache for back/forward navigation
-    private val pageCache = ConcurrentHashMap<String, PageCache>()
+    /**
+     * Visit whose page is currently displayed. Set when a page is applied
+     * ([updateDisplayedUrl]), not when the index moves, so a back/forward load
+     * still in flight keeps attributing scroll to the page on screen.
+     */
+    var displayedHistoryVisitId by mutableStateOf<String?>(null)
+        private set
+
+    // Page bodies live in the single global cache shared across tabs
+    // (bounded LRU); see GlobalPageBodyCache. This tab stays registered so
+    // eviction can drop its live body when it is not the active tab.
+    @Volatile
+    internal var isActiveTab: Boolean = false
+        private set
+
+    init {
+        GlobalPageBodyCache.shared.registerTab(this)
+    }
 
     // Titles survive session restore independently from full page content.
     private val pageTitles = ConcurrentHashMap<String, String>()
 
-    internal fun getPageTitle(pageUrl: String): String? = pageTitles[pageUrl]
-
-    internal fun rememberPageTitle(pageUrl: String, pageTitle: String) {
-        if (pageTitle.isNotBlank()) pageTitles[pageUrl] = pageTitle
+    internal fun getPageTitle(pageUrl: String): String? {
+        synchronized(history) {
+            val current = history.getOrNull(historyIndex)
+            if (current != null && current.url == pageUrl) current.title?.let { return it }
+        }
+        return pageTitles[pageUrl]
     }
 
-    // Scroll position cache for back/forward navigation
+    internal fun rememberPageTitle(pageUrl: String, pageTitle: String) {
+        if (pageTitle.isBlank()) return
+        pageTitles[pageUrl] = pageTitle
+        synchronized(history) {
+            val current = history.getOrNull(historyIndex)
+            if (current != null && current.url == pageUrl) current.title = pageTitle
+        }
+    }
+
+    // Fallback scroll positions for pages shown before any history visit exists.
+    // Visits themselves store their scroll on the HistoryVisit, keyed by visit.
     private val scrollPositions = ConcurrentHashMap<String, ScrollPosition>()
 
     /**
-     * Get cached content for a URL, if available.
+     * Get cached content for a URL, if its body is still retained. A null
+     * result means the body is absent or was evicted under the global bound;
+     * metadata (title, history, scroll position) is retained separately, so
+     * callers must refetch the page instead of applying an empty body.
      */
-    fun getCachedPage(pageUrl: String): PageCache? = pageCache[pageUrl]
+    fun getCachedPage(pageUrl: String): PageCache? =
+        GlobalPageBodyCache.shared.get(id, pageUrl)
 
     /**
-     * Store page content in cache.
+     * Store page content in the shared cache. Eviction enforced there may
+     * make this entry (or another tab's) a cache miss on later lookup.
      */
     fun cachePage(
         pageUrl: String,
@@ -118,10 +178,47 @@ class TabState(
         pageCapsuleIdentity: CapsuleIdentity?,
         serverCertInfo: ServerCertInfo? = null
     ) {
-        pageCache[pageUrl] = PageCache(
-            pageContent, pageRawBody, pageTitle, pageCapsuleIdentity, serverCertInfo
+        GlobalPageBodyCache.shared.put(
+            id,
+            pageUrl,
+            PageCache(pageContent, pageRawBody, pageTitle, pageCapsuleIdentity, serverCertInfo)
         )
         rememberPageTitle(pageUrl, pageTitle)
+    }
+
+    /**
+     * Marks whether this is the visible tab. The active tab's displayed page
+     * is pinned in the global cache; becoming inactive unpins it so its body
+     * (cache entry and live fields) can be evicted and refetched on return.
+     */
+    internal fun setActiveTab(active: Boolean) {
+        isActiveTab = active
+        if (active) {
+            GlobalPageBodyCache.shared.pin(id, displayedUrl)
+        } else {
+            GlobalPageBodyCache.shared.unpinTab(id)
+        }
+    }
+
+    /** Releases this tab's cached bodies; called when the tab is closed. */
+    internal fun disposePageCache() {
+        GlobalPageBodyCache.shared.removeTab(id)
+    }
+
+    /**
+     * Drops only the live body for an evicted page. Title, URLs, history and
+     * scroll positions are untouched, and the empty body marks this tab for
+     * reload when it next becomes active (see loadActiveTabIfNeeded). The
+     * active tab's visible page is pinned and never reaches here; the guards
+     * also keep an in-flight load or another page's content untouched.
+     */
+    internal fun onPageBodyEvicted(pageUrl: String) {
+        if (isActiveTab || isLoading || error != null || pageUrl != displayedUrl) return
+        content.filterIsInstance<GeminiContent.EmbeddedMedia>()
+            .mapNotNull { it.dataFilePath }
+            .forEach { path -> runCatching { File(path).delete() } }
+        content = persistentListOf()
+        rawBody = null
     }
 
     /**
@@ -130,24 +227,52 @@ class TabState(
     fun applyCachedPage(pageUrl: String, cached: PageCache) {
         content = cached.content
         rawBody = cached.rawBody
-        title = cached.title
+        // Prefer this visit's own title over the URL-keyed cache title.
+        title = getPageTitle(pageUrl) ?: cached.title
         capsuleIdentity = cached.capsuleIdentity
         error = null
         updateDisplayedUrl(pageUrl, cached.serverCertInfo)
     }
 
-    fun getScrollPosition(pageUrl: String): ScrollPosition =
-        scrollPositions[pageUrl] ?: ScrollPosition()
+    // NOTE: there is deliberately no URL-keyed get/saveScrollPosition pair.
+    // It keyed off historyIndex (the TARGET during an in-flight back load),
+    // which reintroduces misattributing one page's scroll to another visit.
+    // Per-visit accessors are the only scroll API.
+    fun getScrollPositionForVisit(visitId: String?, pageUrl: String): ScrollPosition {
+        if (visitId != null) {
+            synchronized(history) {
+                // A missing visit (truncated/removed) starts at the top rather
+                // than inheriting another visit's URL-keyed position.
+                return history.firstOrNull { it.id == visitId }?.scrollPosition ?: ScrollPosition()
+            }
+        }
+        // Only pages shown before any visit exists use the URL fallback.
+        return scrollPositions[pageUrl] ?: ScrollPosition()
+    }
 
-    fun saveScrollPosition(
+    fun saveScrollPositionForVisit(
+        visitId: String?,
         pageUrl: String,
         firstVisibleItemIndex: Int,
         firstVisibleItemScrollOffset: Int
     ) {
-        scrollPositions[pageUrl] = ScrollPosition(
+        val position = ScrollPosition(
             firstVisibleItemIndex = firstVisibleItemIndex,
             firstVisibleItemScrollOffset = firstVisibleItemScrollOffset
         )
+        if (visitId != null) {
+            synchronized(history) {
+                val visit = history.firstOrNull { it.id == visitId } ?: return
+                visit.scrollPosition = position
+            }
+            return
+        }
+        scrollPositions[pageUrl] = position
+    }
+
+    /** Id of the visit currently pointed at by [historyIndex], if any. */
+    fun currentHistoryVisitId(): String? = synchronized(history) {
+        history.getOrNull(historyIndex)?.id
     }
 
     fun updateUrl(newUrl: String) {
@@ -157,20 +282,75 @@ class TabState(
     fun updateDisplayedUrl(newUrl: String, serverCertInfo: ServerCertInfo? = null) {
         displayedUrl = newUrl
         pageServerCertInfo = serverCertInfo
+        // The displayed page belongs to the current visit; remembering which one
+        // lets the UI restore/save scroll per visit even for repeated URLs.
+        displayedHistoryVisitId = synchronized(history) {
+            history.getOrNull(historyIndex)?.id
+        }
+        if (isActiveTab) GlobalPageBodyCache.shared.pin(id, newUrl)
     }
 
-    fun addToHistory(newUrl: String) {
-        synchronized(history) {
+    fun addToHistory(newUrl: String): HistoryAddition {
+        val addition = synchronized(history) {
+            val current = history.getOrNull(historyIndex)
             // Reopening the current URL keeps both back and forward history intact.
-            if (history.getOrNull(historyIndex) != newUrl) {
+            if (current != null && current.url == newUrl) {
+                HistoryAddition(current.id, createdNewEntry = false)
+            } else {
                 if (historyIndex < history.size - 1) {
                     history.subList(historyIndex + 1, history.size).clear()
                 }
-                history.add(newUrl)
+                val visit = HistoryVisit(url = newUrl)
+                history.add(visit)
                 historyIndex = history.size - 1
+                HistoryAddition(visit.id, createdNewEntry = true)
             }
         }
         url = newUrl
+        return addition
+    }
+
+    /**
+     * Retarget one visit to its post-redirect URL. A redirect chain is a single
+     * visit, so the entry created for the requested URL adopts the final URL
+     * instead of a second entry being appended for the destination.
+     */
+    fun replaceHistoryVisitUrl(visitId: String, newUrl: String) {
+        synchronized(history) {
+            val visit = history.firstOrNull { it.id == visitId } ?: return
+            if (visit.url != newUrl) {
+                visit.url = newUrl
+                visit.scrollPosition = ScrollPosition()
+                visit.title = null
+            }
+            if (history.getOrNull(historyIndex)?.id == visitId) url = newUrl
+        }
+    }
+
+    /** Retarget the current visit after a back/forward/reload load redirected. */
+    fun replaceCurrentHistoryUrl(newUrl: String) {
+        synchronized(history) {
+            val current = history.getOrNull(historyIndex)
+            if (current == null) {
+                url = newUrl
+                return
+            }
+            if (current.url != newUrl) {
+                val forward = history.getOrNull(historyIndex + 1)
+                if (forward != null && forward.url == newUrl) {
+                    // The redirect landed on the forward entry's page: drop the
+                    // current entry so the same URL doesn't appear twice in a
+                    // row. The forward entry shifts into historyIndex and
+                    // becomes current (keeping its own scroll/title).
+                    history.removeAt(historyIndex)
+                } else {
+                    current.url = newUrl
+                    current.scrollPosition = ScrollPosition()
+                    current.title = null
+                }
+            }
+            url = newUrl
+        }
     }
 
     fun canGoBack(): Boolean = synchronized(history) { historyIndex > 0 }
@@ -180,7 +360,7 @@ class TabState(
         synchronized(history) {
             if (canGoBack()) {
                 historyIndex--
-                url = history[historyIndex]
+                url = history[historyIndex].url
                 return url
             }
         }
@@ -191,53 +371,61 @@ class TabState(
         synchronized(history) {
             if (canGoForward()) {
                 historyIndex++
-                url = history[historyIndex]
+                url = history[historyIndex].url
                 return url
             }
         }
         return null
     }
-    fun restoreHistory(historyUrls: List<String>, index: Int) {
+    fun restoreHistory(visits: List<HistoryVisit>, index: Int) {
         synchronized(history) {
             history.clear()
-            history.addAll(historyUrls.filter { it.isNotBlank() })
+            history.addAll(visits.filter { it.url.isNotBlank() })
             if (history.isEmpty()) {
                 historyIndex = -1
+                displayedHistoryVisitId = null
                 return
             }
             historyIndex = index.coerceIn(0, history.lastIndex)
-            url = history[historyIndex]
+            val current = history[historyIndex]
+            url = current.url
+            displayedHistoryVisitId = current.id
         }
-    }
-    fun restoreScrollPositions(positions: Map<String, ScrollPosition>) {
-        scrollPositions.clear()
-        scrollPositions.putAll(positions)
+        // Seed the URL-keyed title fallback; visits themselves keep their titles.
+        visits.filter { it.url.isNotBlank() && !it.title.isNullOrBlank() }
+            .forEach { pageTitles[it.url] = it.title.orEmpty() }
     }
     fun buildPersistedHistoryWindow(maxEntries: Int): PersistedHistoryWindow {
         synchronized(history) {
             if (history.isEmpty()) {
-                return PersistedHistoryWindow(emptyList(), 0, emptyMap())
+                return PersistedHistoryWindow(emptyList(), 0)
             }
             val boundedMax = maxEntries.coerceAtLeast(1)
             val current = historyIndex.coerceIn(0, history.lastIndex)
-            val entries: List<String>
+            val window: List<HistoryVisit>
             val adjustedIndex: Int
             if (history.size <= boundedMax) {
-                entries = history.toList()
+                window = history.toList()
                 adjustedIndex = current
             } else {
                 val halfWindow = boundedMax / 2
                 val start = (current - halfWindow).coerceIn(0, history.size - boundedMax)
                 val end = start + boundedMax
-                entries = history.subList(start, end).toList()
+                window = history.subList(start, end).toList()
                 adjustedIndex = current - start
             }
-            // Use last occurrence's scroll position for duplicate URLs
-            val persistedScroll = mutableMapOf<String, ScrollPosition>()
-            for (entry in entries) {
-                persistedScroll.putIfAbsent(entry, scrollPositions[entry] ?: ScrollPosition())
-            }
-            return PersistedHistoryWindow(entries, adjustedIndex, persistedScroll)
+            // Snapshot each visit with its own scroll/title; duplicate URLs stay
+            // separate entries instead of collapsing into one URL-keyed value.
+            return PersistedHistoryWindow(
+                entries = window.map { visit ->
+                    PersistedHistoryEntry(
+                        url = visit.url,
+                        scrollPosition = visit.scrollPosition,
+                        title = visit.title ?: pageTitles[visit.url]
+                    )
+                },
+                currentIndex = adjustedIndex
+            )
         }
     }
 }
