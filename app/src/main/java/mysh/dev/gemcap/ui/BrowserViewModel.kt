@@ -633,7 +633,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             resolveOriginTab(prompt.originTabId, prompt.requestGeneration)?.let { tab ->
                 restoreDisplayedPageAfterPromptCancel(
                     tab, prompt.historyVisitId, prompt.historyCreatedNewEntry, prompt.targetUrl,
-                    prompt.requestGeneration
+                    prompt.requestGeneration,
+                    fromBackForwardResume = !prompt.resumeAddToHistory
                 )
             }
         }
@@ -675,7 +676,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         historyVisitId: String?,
         historyCreatedNewEntry: Boolean,
         promptUrl: String?,
-        requestGeneration: Long
+        requestGeneration: Long,
+        fromBackForwardResume: Boolean = false
     ) {
         val displayedVisitId = tab.displayedHistoryVisitId
         // Any cancel consumes this tab's active snapshot: it is restored only
@@ -688,6 +690,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             it.generation == requestGeneration && it.promptVisitId == historyVisitId
         }?.visits
         if (historyVisitId != null && historyVisitId != displayedVisitId) {
+            if (fromBackForwardResume && promptUrl != null) {
+                // Back/forward landed on this prompt/cert visit and the user
+                // cancelled: stay on that visit with a cancelled error so
+                // the next Back/Forward continues past it, instead of
+                // resurrecting the page backed away from (Back -> picker ->
+                // Cancel -> same page loop).
+                tab.restoreCurrentHistoryVisit(historyVisitId)
+                tab.updateDisplayedUrl(
+                    promptUrl,
+                    tab.getCachedPage(promptUrl)?.serverCertInfo
+                )
+                tab.updateUrl(promptUrl)
+                tab.content = persistentListOf()
+                tab.rawBody = null
+                tab.error = GeminiError(
+                    statusCode = 0,
+                    message = "Navigation cancelled",
+                    isTemporary = true,
+                    canRetry = true
+                )
+                schedulePersistTabSession()
+                return
+            }
             if (historyCreatedNewEntry) {
                 val promptVisitIsCurrent =
                     tab.currentHistoryVisitId() == historyVisitId
@@ -1943,7 +1968,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             resolveOriginTab(state.originTabId, state.requestGeneration)?.let { tab ->
                 restoreDisplayedPageAfterPromptCancel(
                     tab, state.historyVisitId, state.historyCreatedNewEntry, state.url,
-                    state.requestGeneration
+                    state.requestGeneration,
+                    fromBackForwardResume = !state.resumeAddToHistory
                 )
             }
         }
