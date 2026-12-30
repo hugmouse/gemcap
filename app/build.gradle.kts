@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -17,6 +19,35 @@ android {
         versionName = "12.1"
     }
 
+    // Release signing is programmatic: if a git-ignored
+    // keystore.properties exists at the project root (storeFile,
+    // storePassword, keyAlias, keyPassword), the release build is
+    // signed with that keystore (env vars GEMCAP_STORE_PASSWORD /
+    // GEMCAP_KEY_ALIAS / GEMCAP_KEY_PASSWORD override the file, for
+    // CI). Without it, release builds are unsigned (Play App
+    // Signing can sign on upload). NEVER sign release with the
+    // debug key.
+    val keystorePropertiesFile = rootProject.file("keystore.properties")
+    val keystoreProperties = Properties().apply {
+        if (keystorePropertiesFile.exists()) {
+            keystorePropertiesFile.inputStream().use { load(it) }
+        }
+    }
+    val hasReleaseSigning = keystoreProperties.getProperty("storeFile") != null
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = System.getenv("GEMCAP_STORE_PASSWORD")
+                    ?: keystoreProperties.getProperty("storePassword")
+                keyAlias = System.getenv("GEMCAP_KEY_ALIAS")
+                    ?: keystoreProperties.getProperty("keyAlias")
+                keyPassword = System.getenv("GEMCAP_KEY_PASSWORD")
+                    ?: keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -25,7 +56,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
     compileOptions {
