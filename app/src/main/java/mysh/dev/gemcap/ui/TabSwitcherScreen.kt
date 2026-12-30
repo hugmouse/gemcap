@@ -76,12 +76,12 @@ fun TabSwitcherScreen(
         }
     }
 
-    // Saveable so the grid scroll position survives activity recreation on
-    // rotation (no android:configChanges), matching the switcher's visibility.
-    // On a fresh open (nothing saved to restore) the grid starts at the
-    // active tab instead of the first tab.
+    // Anchor to the active tab on every open: keyed by activeTabId so a
+    // fresh state starts there. (A saveable LazyGridState.Saver restored
+    // the previous session's scroll index instead, leaving middle tabs
+    // off-screen on reopen.) Rotation re-anchors to the active tab too.
     val activeIndex = tabs.indexOfFirst { it.id == activeTabId }.coerceAtLeast(0)
-    val gridState = rememberSaveable(saver = LazyGridState.Saver) {
+    val gridState = remember(activeTabId, activeIndex) {
         LazyGridState(firstVisibleItemIndex = activeIndex)
     }
 
