@@ -30,11 +30,20 @@ jobs:
       - name: Set up Gradle (https://github.com/gradle/actions)
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Set up Android SDK (https://github.com/android-actions/setup-android)
-        uses: android-actions/setup-android@v3
-
+      # Runner images preinstall the Android SDK (cmdline-tools,
+      # platform-tools) at $ANDROID_HOME; the third-party
+      # setup-android action is no longer used (it broke on
+      # current ubuntu-latest runners). Install only what the
+      # build needs: platform 36 + matching build-tools.
       - name: Install Android SDK platform
-        run: sdkmanager "platforms;android-36"
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$HOME/Android/Sdk}"
+          SDKMGR="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n1)"
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset} SDK_ROOT=$SDK_ROOT sdkmanager=$SDKMGR"
+          ls "$SDK_ROOT/cmdline-tools" || true
+          test -n "$SDKMGR"
+          printf 'y\n%.0s' $(seq 1 100) | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+          "$SDKMGR" "platforms;android-36" "build-tools;36.1.0"
 
       - name: Build debug APK, run lint and unit tests, build release bundle
         # No keystore.properties in CI, so bundleRelease is unsigned by
