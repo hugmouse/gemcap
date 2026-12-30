@@ -25,7 +25,10 @@ class SearchManager {
     }
 
     fun search(query: String, content: List<GeminiContent>?) {
-        if (content == null) return
+        // Null content (no active tab) must not leave query/results stale:
+        // the bar is a controlled field bound to this state, so treat it as
+        // an empty page (query recorded, zero results) like any no-match.
+        val safeContent = content.orEmpty()
 
         if (query.isBlank()) {
             searchState = searchState.copy(
@@ -36,7 +39,7 @@ class SearchManager {
             return
         }
 
-        val results = content.mapIndexedNotNull { index, item ->
+        val results = safeContent.mapIndexedNotNull { index, item ->
             val text = when (item) {
                 is GeminiContent.Text -> item.text
                 is GeminiContent.Heading -> item.text
@@ -63,16 +66,24 @@ class SearchManager {
 
     fun goToNextResult() {
         if (searchState.results.isEmpty()) return
+        val current = searchState.currentResultIndex
         searchState = searchState.copy(
-            currentResultIndex = (searchState.currentResultIndex + 1) % searchState.results.size,
+            currentResultIndex = if (current < 0) 0 else (current + 1) % searchState.results.size,
             selectionRequestId = searchState.selectionRequestId + 1
         )
     }
 
     fun goToPreviousResult() {
         if (searchState.results.isEmpty()) return
+        val current = searchState.currentResultIndex
         searchState = searchState.copy(
-            currentResultIndex = (searchState.currentResultIndex - 1 + searchState.results.size) % searchState.results.size,
+            // current < 0 (no selection yet) must wrap to the last result,
+            // not size - 2 as (current - 1 + size) % size would give.
+            currentResultIndex = if (current <= 0) {
+                searchState.results.lastIndex
+            } else {
+                current - 1
+            },
             selectionRequestId = searchState.selectionRequestId + 1
         )
     }

@@ -353,6 +353,41 @@ class TabState(
         }
     }
 
+    /**
+     * Remove a visit that was eagerly created for a prompt/certificate
+     * navigation the user cancelled before anything was displayed for it.
+     * If it was current, the previous visit becomes current. Never removes
+     * the displayed visit; callers restore `url` to the displayed URL after.
+     */
+    fun removeHistoryVisit(visitId: String): Boolean {
+        synchronized(history) {
+            val index = history.indexOfFirst { it.id == visitId }
+            if (index < 0 || visitId == displayedHistoryVisitId) return false
+            history.removeAt(index)
+            if (index < historyIndex) {
+                historyIndex--
+            } else if (index == historyIndex) {
+                historyIndex = (index - 1).coerceAtLeast(-1)
+            }
+            return true
+        }
+    }
+
+    /**
+     * Make an existing visit current without loading it (cancelled
+     * back/forward prompt: current entry returns to the displayed page).
+     * No entries are added, removed, or retargeted.
+     */
+    fun restoreCurrentHistoryVisit(visitId: String): Boolean {
+        synchronized(history) {
+            val index = history.indexOfFirst { it.id == visitId }
+            if (index < 0) return false
+            historyIndex = index
+            url = history[index].url
+            return true
+        }
+    }
+
     fun canGoBack(): Boolean = synchronized(history) { historyIndex > 0 }
     fun canGoForward(): Boolean = synchronized(history) { historyIndex < history.size - 1 }
 

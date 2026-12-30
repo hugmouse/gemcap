@@ -31,12 +31,16 @@ import java.security.cert.X509Certificate
 import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLProtocolException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 
 private const val TAG = "GeminiClient"
 private const val MAX_URI_BYTES = 1024
 private const val MAX_SSL_RETRIES = 3
+// F5: timeouts/handshake drops get exactly one extra attempt (2 total), non-sensitive only.
+private const val MAX_TIMEOUT_RETRIES = 1
+private const val TIMEOUT_RETRY_DELAY_MS = 300L
 private const val CONNECT_TIMEOUT_MS = 10_000
 private const val READ_TIMEOUT_MS = 30_000
 private const val MAX_HEADER_BYTES = 1024
@@ -132,6 +136,23 @@ class GeminiClient(
      * fail with DECRYPTION_FAILED_OR_BAD_RECORD_MAC when processing post-handshake
      * messages (e.g. NewSessionTicket). A fresh connection usually succeeds.
      *
+     * F5: a timeout in connect/TLS-handshake/read, or an SSLProtocolException
+     * handshake drop ("Unexpected EOF"/connection reset), also gets exactly one
+     * retry on a fresh connection -- but only for non-sensitive requests. A
+     * timed-out sensitive request may already have reached the server, so it is
+     * never silently re-sent. The pre-existing transient-SSL retry in this
+     * function is unchanged (it retries sensitive loads too, with logs
+     * suppressed); the F5 retry is gated on !sensitive, so sensitive timeouts
+     * return after attempt 1.
+     *
+     * MAX_SSL_RETRIES remains the overall loop bound, so mixed sequences (e.g.
+     * timeout then transient SSL) stop at 3 attempts; the timeout budget alone
+     * is 1 retry (2 attempts). Success/CertificateWarning/CertificateRequired
+     * results and non-retryable errors return at once, and CancellationException
+     * propagates (ensureActive before each attempt and delay between attempts).
+     * The retry re-runs fetchInternal per request, so caller redirects are
+     * unchanged; for fetchToFile it restarts the transfer (temp file truncated).
+     *
      * This is a stupid hack and should be removed if I ever understand the issue.
      */
     private suspend fun fetchWithRetry(
@@ -142,23 +163,50 @@ class GeminiClient(
         sensitive: Boolean = false
     ): GeminiFetchResult {
         var lastError: GeminiFetchResult.Error? = null
+        var timeoutRetriesUsed = 0
         for (attempt in 1..MAX_SSL_RETRIES) {
+            currentCoroutineContext().ensureActive()
             val result = fetchInternal(url, certAlias, onProgress, outputFile, sensitive)
-            val sslException = (result as? GeminiFetchResult.Error)?.exception as? SSLException
-            if (sslException == null || !isTransientSslException(sslException)) {
+            val error = result as? GeminiFetchResult.Error ?: return result
+            val exception = error.exception
+            if (exception is CancellationException) throw exception
+
+            val sslException = exception as? SSLException
+            // Pre-existing transient-SSL retry (takes precedence if both match).
+            val useSslRetry = sslException != null && isTransientSslException(sslException)
+            val useTimeoutRetry = !useSslRetry && !sensitive &&
+                timeoutRetriesUsed < MAX_TIMEOUT_RETRIES && isOneTimeRetryableFailure(exception)
+            if (!useSslRetry && !useTimeoutRetry) {
                 return result
             }
-            lastError = result
-            if (!sensitive) Log.w(
-                TAG,
-                "Transient SSL error on attempt $attempt/$MAX_SSL_RETRIES for $url: ${sslException.message}"
-            )
+            lastError = error
+            if (!sensitive) {
+                if (useTimeoutRetry) {
+                    if (attempt < MAX_SSL_RETRIES) {
+                        Log.w(
+                            TAG,
+                            "Retryable timeout/handshake-drop on attempt $attempt/$MAX_SSL_RETRIES " +
+                                "for $url, retrying once on a fresh connection: ${exception.message}"
+                        )
+                    }
+                } else {
+                    Log.w(
+                        TAG,
+                        "Transient SSL error on attempt $attempt/$MAX_SSL_RETRIES " +
+                            "for $url: ${sslException?.message}"
+                    )
+                }
+            }
+            if (useTimeoutRetry) {
+                timeoutRetriesUsed++
+            }
             if (attempt < MAX_SSL_RETRIES) {
-                delay(100L * attempt)
+                currentCoroutineContext().ensureActive()
+                delay(if (useTimeoutRetry) TIMEOUT_RETRY_DELAY_MS else 100L * attempt)
             }
         }
         return requireNotNull(lastError) {
-            "Transient SSL retry exhausted without capturing an error result"
+            "Retry exhausted without capturing an error result"
         }
     }
 
@@ -217,6 +265,10 @@ class GeminiClient(
                     rawSocket, host, port, true  // autoClose = true
                 ) as SSLSocket
 
+                // use{} (inline) closes sslSocket on every exit below, including
+                // the return@withCancellableSocket early returns and exceptions,
+                // and withCancellableSocket's finally also closes rawSocket. So a
+                // 10/11 Input Success never retains this socket for the next request.
                 sslSocket.use {
                     sslSocket.soTimeout = READ_TIMEOUT_MS
 
@@ -360,6 +412,38 @@ class GeminiClient(
         return upper.contains("BAD_RECORD_MAC") ||
             upper.contains("BAD_DECRYPT") ||
             upper.contains("DECRYPTION_FAILED")
+    }
+
+    /**
+     * F5 one-retry eligibility: a connect/handshake/read timeout, whether thrown
+     * directly as SocketTimeoutException (connect/read) or wrapped by TLS during
+     * handshake, or an SSLProtocolException handshake drop ("Unexpected EOF" /
+     * connection reset). The latter fits isTransientSslException's philosophy
+     * (a fresh connection commonly succeeds) but gets only this single retry,
+     * not MAX_SSL_RETRIES. Caller gates this on !sensitive.
+     */
+    private fun isOneTimeRetryableFailure(exception: Exception): Boolean {
+        if (exception is CancellationException) {
+            return false
+        }
+        var sawProtocolException = false
+        val messages = StringBuilder()
+        var cause: Throwable? = exception
+        while (cause != null) {
+            if (cause is SocketTimeoutException) {
+                return true
+            }
+            if (cause is SSLProtocolException) {
+                sawProtocolException = true
+            }
+            cause.message?.let { messages.append(it).append(' ') }
+            cause = cause.cause
+        }
+        if (!sawProtocolException) {
+            return false
+        }
+        val upper = messages.toString().uppercase()
+        return upper.contains("UNEXPECTED EOF") || upper.contains("CONNECTION RESET")
     }
 
     fun allowCertificateException(warning: ServerCertificateWarning) =

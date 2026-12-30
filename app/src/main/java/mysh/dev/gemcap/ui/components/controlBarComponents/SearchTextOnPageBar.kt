@@ -60,9 +60,16 @@ fun SearchTextOnPageBar(
                 .weight(1f)
                 .focusRequester(focusRequester)
         )
-        if (resultCount > 0) {
+        if (query.isNotBlank()) {
+            // Non-blank query with no matches shows 0/0 instead of blank
+            // space; blank query (freshly opened bar) shows nothing.
+            val positionLabel = if (resultCount > 0) {
+                "${(currentIndex + 1).coerceIn(1, resultCount)}/$resultCount"
+            } else {
+                "0/0"
+            }
             Text(
-                text = "${currentIndex + 1}/$resultCount",
+                text = positionLabel,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 8.dp)

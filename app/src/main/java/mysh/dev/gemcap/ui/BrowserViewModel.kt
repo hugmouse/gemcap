@@ -507,8 +507,54 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissInputPrompt() {
-        dialogManager.getInputPrompt()?.originTabId?.let { pendingInputRequests.remove(it) }
+        val prompt = dialogManager.getInputPrompt()
+        prompt?.originTabId?.let { pendingInputRequests.remove(it) }
         dialogManager.dismissInputPrompt()
+        // Only a prompt that still owns its tab may restore it; a stale prompt
+        // dismissed after a newer load must not clobber that load's tab.url/index.
+        if (prompt != null) {
+            resolveOriginTab(prompt.originTabId, prompt.requestGeneration)?.let { tab ->
+                restoreDisplayedPageAfterPromptCancel(
+                    tab, prompt.historyVisitId, prompt.historyCreatedNewEntry
+                )
+            }
+        }
+    }
+
+    /**
+     * Cancelled prompt/cert navigation: the user never leaves the displayed
+     * page, so that page becomes current again instead of leaving the address
+     * bar and historyIndex on the never-displayed prompt/cert target.
+     * - Always restore tab.url to displayedUrl (address bar matches content).
+     * - Fresh navigation eagerly created the current visit for the target:
+     *   drop that phantom visit so Back/Forward from the displayed page behave
+     *   sequentially and cannot re-fire the prompt (or resurrect it via a
+     *   persisted session). Forward entries the eager visit already truncated
+     *   at load start are gone either way and cannot be restored here.
+     * - Back/forward-origin prompt used a pre-existing visit: keep that visit
+     *   in the stack (Back/Forward can still reach and retry it), but move
+     *   the current entry back to the displayed visit so Back/Forward continue
+     *   from the page on screen, not from the never-displayed prompt visit.
+     * - Reload prompt (visit is the displayed visit) and local `?`-link
+     *   prompts (no eager visit): keep the current entry untouched.
+     */
+    private fun restoreDisplayedPageAfterPromptCancel(
+        tab: TabState,
+        historyVisitId: String?,
+        historyCreatedNewEntry: Boolean
+    ) {
+        val displayedVisitId = tab.displayedHistoryVisitId
+        if (historyVisitId != null && historyVisitId != displayedVisitId) {
+            if (historyCreatedNewEntry) {
+                tab.removeHistoryVisit(historyVisitId)
+            } else if (displayedVisitId != null) {
+                tab.restoreCurrentHistoryVisit(displayedVisitId)
+            }
+        }
+        if (tab.displayedUrl.isNotBlank()) {
+            tab.updateUrl(tab.displayedUrl)
+        }
+        schedulePersistTabSession()
     }
 
     // An approval belongs to the currently visible warning in its original tab.
@@ -1019,7 +1065,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
             var historyVisit: HistoryAddition? = when {
                 // Deferred resume: visit already exists from the original load.
-                historyAddition != null -> historyAddition
+                // Retarget it to the submitted URL now, before fetching: on a
+                // direct success handleSuccess never retargets (finalUrl ==
+                // targetUrl), so without this the entry keeps the query-less
+                // prompt (or pre-cert/pre-redirect) URL and Back/Forward to it
+                // reloads that URL and re-fires the prompt/cert dialog. A
+                // redirect or cert warning afterwards still retargets this
+                // same visit to the final URL, keeping one visit per chain.
+                // In-place retarget also preserves the forward stack for
+                // back/forward-origin resumes. Sensitive loads never pass a
+                // historyAddition and targetUrl here is the public URL, so
+                // the real sensitive URL is never written to history.
+                historyAddition != null -> {
+                    if (sensitiveUrl == null) {
+                        historyAddition.let {
+                            currentTab.replaceHistoryVisitUrl(it.visitId, targetUrl)
+                        }
+                        schedulePersistTabSession()
+                    }
+                    historyAddition
+                }
                 addToHistory -> {
                     val addition = currentTab.addToHistory(targetUrl)
                     schedulePersistTabSession()
@@ -1420,7 +1485,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun getCurrentPath(): String =
         activeTab?.url?.let { url: String -> certificateManager.getCurrentPath(url) } ?: "/"
 
-    fun dismissCertificateRequired() = certificateManager.dismissCertificateRequired()
+    fun dismissCertificateRequired() {
+        val state = dialogState.certificateRequired
+        certificateManager.dismissCertificateRequired()
+        // User-cancel equivalent of dismissInputPrompt: same restore (see
+        // restoreDisplayedPageAfterPromptCancel). Certificate selection does
+        // NOT come through here (CertificateManager.selectCertificate dismisses
+        // via the manager, then resumes the load), so resumes are unaffected.
+        if (state != null) {
+            resolveOriginTab(state.originTabId, state.requestGeneration)?.let { tab ->
+                restoreDisplayedPageAfterPromptCancel(
+                    tab, state.historyVisitId, state.historyCreatedNewEntry
+                )
+            }
+        }
+    }
     fun toggleCertificateActive(alias: String, isActive: Boolean) =
         certificateManager.toggleActive(alias, isActive)
 

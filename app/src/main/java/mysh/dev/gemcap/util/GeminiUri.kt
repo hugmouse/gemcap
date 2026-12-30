@@ -6,6 +6,9 @@ import java.nio.charset.StandardCharsets
 object GeminiUri {
     const val DEFAULT_PORT = 1965
 
+    // Protocol limit on the request URI; mirrors the check in GeminiClient.
+    const val MAX_URI_BYTES = 1024
+
     fun host(url: String): String {
         return try {
             URI(url).host ?: ""

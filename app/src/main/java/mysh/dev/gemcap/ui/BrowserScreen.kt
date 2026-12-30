@@ -53,6 +53,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -616,22 +617,39 @@ private fun GeminiContentList(
     // Key list state by the displayed visit, not just its URL, so two visits to
     // the same URL restore (and save) their own scroll positions independently.
     val currentVisitId = tab.displayedHistoryVisitId
-    val listState = remember(tab.id, currentVisitId, currentPageUrl) {
-        val scrollPosition = tab.getScrollPositionForVisit(currentVisitId, currentPageUrl)
-        LazyListState(
-            firstVisibleItemIndex = scrollPosition.firstVisibleItemIndex,
-            firstVisibleItemScrollOffset = scrollPosition.firstVisibleItemScrollOffset
-        )
+    // rememberSaveable (not remember): rotation recreates the activity with no
+    // configChanges handling, so a plain remember is dropped and restore depended
+    // solely on the visit store below having been flushed by the async
+    // snapshotFlow collector before disposal. The saver captures the live
+    // anchor into the saved-instance-state Bundle at recreation; the visit
+    // store remains the init source for fresh slots (new visit/tab) and for
+    // session restore. The key() group scopes the saveable slot per
+    // tab/visit/url, since saveable restoration does not validate inputs.
+    val listState = key(tab.id, currentVisitId, currentPageUrl) {
+        rememberSaveable(saver = LazyListState.Saver) {
+            val scrollPosition = tab.getScrollPositionForVisit(currentVisitId, currentPageUrl)
+            LazyListState(
+                firstVisibleItemIndex = scrollPosition.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = scrollPosition.firstVisibleItemScrollOffset
+            )
+        }
     }
     val pullToRefreshState = rememberPullToRefreshState()
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(tab.id, currentVisitId, currentPageUrl, listState) {
         snapshotFlow {
-            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                // Don't persist a never-laid-out state's placeholder anchor;
+                // including this flag re-emits once real items are measured.
+                listState.layoutInfo.totalItemsCount > 0
+            )
         }
             .distinctUntilChanged()
-            .collectLatest { (index, offset) ->
+            .collectLatest { (index, offset, hasMeasuredItems) ->
+                if (!hasMeasuredItems) return@collectLatest
                 tab.saveScrollPositionForVisit(
                     visitId = currentVisitId,
                     pageUrl = currentPageUrl,
@@ -642,10 +660,47 @@ private fun GeminiContentList(
             }
     }
 
+    // Synchronous flush on dispose: the snapshotFlow collector above is
+    // cancelled when this leaves composition (navigation, tab switch, or
+    // activity recreation) and can lose the final position. Captured
+    // tab/visit/url keys attribute the flush to the owning visit, so
+    // per-visit independence and session persistence keep working.
+    DisposableEffect(tab.id, currentVisitId, currentPageUrl, listState) {
+        onDispose {
+            // Same visit retargeted to a new URL by a redirect resets that
+            // visit's scroll; don't overwrite the reset with the old page's.
+            val wasRedirectRetarget = currentVisitId != null &&
+                currentVisitId == tab.displayedHistoryVisitId &&
+                currentPageUrl != tab.displayedUrl
+            if (!wasRedirectRetarget && listState.layoutInfo.totalItemsCount > 0) {
+                tab.saveScrollPositionForVisit(
+                    visitId = currentVisitId,
+                    pageUrl = currentPageUrl,
+                    firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                    firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset
+                )
+                callbacks.onTabSessionStateChanged()
+            }
+        }
+    }
+
     val selectedResultItemIndex = searchState.results.getOrNull(searchState.currentResultIndex)
     LaunchedEffect(listState, selectedResultItemIndex, searchState.selectionRequestId, content.size) {
-        if (selectedResultItemIndex != null && selectedResultItemIndex in content.indices) {
-            listState.animateScrollToItem(selectedResultItemIndex)
+        val target = selectedResultItemIndex ?: return@LaunchedEffect
+        if (target !in content.indices) return@LaunchedEffect
+        // Far targets must jump instantly: animateScrollToItem only teleports
+        // after its first bound-distance spring loop, and this effect restarts
+        // (cancelling the animation) on every keystroke via selectionRequestId,
+        // so a far match crawled a bound at a time and never landed while
+        // typing. Near targets keep the smooth animation.
+        val firstVisible = listState.firstVisibleItemIndex
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: firstVisible
+        val viewportCount = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+        val isNear = target in (firstVisible - viewportCount)..(lastVisible + viewportCount)
+        if (isNear) {
+            listState.animateScrollToItem(target)
+        } else {
+            listState.scrollToItem(target)
         }
     }
 
