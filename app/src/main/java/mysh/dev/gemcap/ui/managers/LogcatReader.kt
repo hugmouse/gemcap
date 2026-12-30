@@ -17,11 +17,21 @@ class LogcatReader(
 
     data class ParsedLine(val level: String, val tag: String, val message: String)
 
+    @Volatile
     private var process: Process? = null
+
+    @Volatile
+    private var stopped: Boolean = false
+
     private var readJob: Job? = null
 
+    // Synchronized so the check-and-launch in start() and the teardown in
+    // stop() are atomic: duplicate starts (e.g. after rotation recomposition)
+    // can never spawn a second reader process.
+    @Synchronized
     fun start() {
         if (readJob?.isActive == true) return
+        stopped = false
         val pid = android.os.Process.myPid()
         readJob = scope.launch(Dispatchers.IO) {
             val currentJob = coroutineContext[Job]
@@ -32,6 +42,11 @@ class LogcatReader(
                     arrayOf("logcat", "-v", "threadtime", "--pid=$pid")
                 )
                 process = proc
+                // stop() may have raced this assignment from another thread;
+                // destroy immediately instead of orphaning the process.
+                if (stopped) {
+                    proc.destroy()
+                }
                 reader = proc.inputStream.bufferedReader()
                 while (isActive) {
                     val line = reader.readLine() ?: break
@@ -58,7 +73,9 @@ class LogcatReader(
         }
     }
 
+    @Synchronized
     fun stop() {
+        stopped = true
         readJob?.cancel()
         readJob = null
         process?.destroy()

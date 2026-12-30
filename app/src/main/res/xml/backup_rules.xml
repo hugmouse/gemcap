@@ -1,13 +1,18 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Pre-API 31 backup rules (fullBackupContent). API 31+ uses
+    data_extraction_rules.xml instead; keep the two files in sync.
+
+    Everything is backed up by default EXCEPT the encrypted identity files
+    in filesDir/identities/ (see EncryptedIdentityStorage). Those files are
+    encrypted with an AndroidKeyStore master key that is never backed up or
+    transferred, so a restored copy would show up in the UI but could never
+    be decrypted on the new device. Excluding them fails cleanly instead:
+    metadata for identities whose files are missing is pruned on load.
+    History, bookmarks and settings are fine to restore.
+    Note: This file is ignored for devices older than API 31
+    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="file" path="identities/" />
 </full-backup-content>

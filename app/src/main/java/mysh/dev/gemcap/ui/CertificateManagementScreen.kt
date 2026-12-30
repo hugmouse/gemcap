@@ -3,6 +3,7 @@ package mysh.dev.gemcap.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -33,8 +35,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.ToggleOff
-import androidx.compose.material.icons.filled.ToggleOn
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -46,14 +46,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,14 +86,20 @@ fun CertificateManagementScreen(
     onUseOnClick: ((ClientCertificate) -> Unit)? = null
 ) {
     BackHandler(onBack = onDismiss)
-    var pendingExportCertificate by remember { mutableStateOf<ClientCertificate?>(null) }
+    // Persist only the alias string so recreation between picker launch and result
+    // does not drop the pending export; the certificate is looked up by alias on return.
+    var pendingExportAlias by rememberSaveable { mutableStateOf<String?>(null) }
+    val latestCertificates = rememberUpdatedState(certificates)
+    val latestOnExport = rememberUpdatedState(onExport)
     val exportDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/x-pem-file")
     ) { uri ->
-        val certificate = pendingExportCertificate
-        pendingExportCertificate = null
-        if (uri != null && certificate != null && onExport != null) {
-            onExport(certificate, uri)
+        val alias = pendingExportAlias
+        pendingExportAlias = null
+        val certificate = alias?.let { a -> latestCertificates.value.firstOrNull { it.alias == a } }
+        val export = latestOnExport.value
+        if (uri != null && certificate != null && export != null) {
+            export(certificate, uri)
         }
     }
 
@@ -119,7 +129,7 @@ fun CertificateManagementScreen(
                         text = "Identities",
                         style = MaterialTheme.typography.titleMedium
                     )
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "Close")
                     }
                 }
@@ -167,7 +177,8 @@ fun CertificateManagementScreen(
                         Icon(
                             imageVector = Icons.Default.Person,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(48.dp)
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
@@ -202,7 +213,7 @@ fun CertificateManagementScreen(
                             onDelete = { onDelete(certificate.alias) },
                             onExport = onExport?.let {
                                 {
-                                    pendingExportCertificate = certificate
+                                    pendingExportAlias = certificate.alias
                                     exportDocumentLauncher.launch(suggestExportFileName(certificate))
                                 }
                             },
@@ -233,7 +244,10 @@ private fun IdentityCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .semantics {
+                if (certificate.isActive) stateDescription = "Active identity"
+            },
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (!certificate.isActive)
@@ -278,19 +292,13 @@ private fun IdentityCard(
                     }
                 }
 
-                Row {
-                    IconButton(onClick = onToggleActive) {
-                        Icon(
-                            imageVector = if (certificate.isActive)
-                                Icons.Default.ToggleOn else Icons.Default.ToggleOff,
-                            contentDescription = if (certificate.isActive) "Deactivate" else "Activate",
-                            tint = if (certificate.isActive)
-                                MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(
+                        checked = certificate.isActive,
+                        onCheckedChange = { onToggleActive() }
+                    )
                     if (onExport != null && certificate.isExportable) {
-                        IconButton(onClick = onExport) {
+                        IconButton(onClick = onExport, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 imageVector = Icons.Default.Download,
                                 contentDescription = "Export",
@@ -298,7 +306,7 @@ private fun IdentityCard(
                             )
                         }
                     }
-                    IconButton(onClick = onDelete) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                         Icon(
                             imageVector = Icons.Default.Delete,
                             contentDescription = "Delete",
@@ -390,17 +398,22 @@ private fun IdentityCard(
 
 @Composable
 private fun UsageChip(usage: IdentityUsage) {
-    AssistChip(
-        onClick = { },
-        label = {
-            Text(
-                text = "${usage.typeLabel()}: ${usage.toDisplayString()}",
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    )
+    // Visual-only pill (previously a no-op AssistChip that trapped focus inside
+    // the clickable card and did nothing when activated).
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Text(
+            text = "${usage.typeLabel()}: ${usage.toDisplayString()}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+        )
+    }
 }
 
 private fun suggestExportFileName(certificate: ClientCertificate): String {

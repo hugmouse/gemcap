@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <!-- Only the cache directory (e.g. clipboard temp images in ImageUtils)
+         may be exposed via FileProvider. Identity files under
+         filesDir/identities/ must never be shared this way; identity export
+         goes through the Storage Access Framework picker instead. -->
     <cache-path
         name="cache"
         path="." />
-    <files-path
-        name="identities"
-        path="identities/" />
 </paths>

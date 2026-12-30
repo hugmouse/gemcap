@@ -1,11 +1,18 @@
 package mysh.dev.gemcap.ui.components.controlBarComponents
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,6 +25,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.delete
 import androidx.compose.foundation.text.input.selectAll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -36,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -50,6 +59,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.collectLatest
@@ -62,9 +73,12 @@ import mysh.dev.gemcap.domain.HistoryEntry
 // https://stackoverflow.com/users/916826/sergei-s
 
 private object AddressBarDefaults {
-    val Height = 40.dp
+    // Chrome omnibox: 40dp pill; 48dp touch via lock/clear overlays.
+    val VisualHeight = 40.dp
     val CornerRadius = 20.dp
     val BorderThickness = 1.dp
+    // M3 search-bar spec: focused border is 2dp in primary.
+    val FocusedBorderThickness = 2.dp
     const val GeminiSchemePrefix = "gemini://"
 }
 
@@ -248,15 +262,18 @@ fun AddressBar(
         BasicTextField(
             state = textFieldState,
             modifier = Modifier
+                .align(Alignment.Center)
                 .fillMaxWidth()
-                .height(AddressBarDefaults.Height)
+                // 40dp baseline (min: grows with font scale); overlays below drive 48dp touch height.
+                .heightIn(min = AddressBarDefaults.VisualHeight)
                 .focusRequester(focusRequester)
                 .onFocusChanged { focusState ->
                     isFocused = focusState.isFocused
                     if (!focusState.isFocused) {
                         onSuggestionsDismiss()
                     }
-                },
+                }
+                .semantics { contentDescription = "Address" },
             enabled = true,
             textStyle = MaterialTheme.typography.bodyMedium.copy(
                 color = MaterialTheme.colorScheme.onSurface
@@ -286,34 +303,70 @@ fun AddressBar(
                     visualTransformation = VisualTransformation.None,
                     interactionSource = interactionSource,
                     isError = false,
-                    leadingIcon = {
-                        CertificateValidityIcon(
-                            hasSecureConnection = hasSecureConnection,
-                            hasCertificateException = hasCertificateException,
-                            onConnectionInfoClick = onConnectionInfoClick
-                        )
-                    },
+                    // Padding reserves the overlay buttons' 48dp areas.
                     colors = colors,
                     contentPadding = PaddingValues(
-                        start = 8.dp,
+                        start = 56.dp,
                         top = 0.dp,
-                        end = 8.dp,
+                        end = if (isFocused && textFieldState.text.isNotEmpty()) 56.dp else 8.dp,
                         bottom = 0.dp
                     ),
                     container = {
-                        OutlinedTextFieldDefaults.Container(
-                            enabled = true,
-                            isError = false,
-                            interactionSource = interactionSource,
-                            colors = colors,
-                            shape = shape,
-                            focusedBorderThickness = AddressBarDefaults.BorderThickness,
-                            unfocusedBorderThickness = AddressBarDefaults.BorderThickness
+                        // Pill surface; Container measures to zero when wrapped here, draw directly.
+                        val isFocused by interactionSource.collectIsFocusedAsState()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = shape
+                                )
+                                .border(
+                                    width = if (isFocused) {
+                                        AddressBarDefaults.FocusedBorderThickness
+                                    } else {
+                                        AddressBarDefaults.BorderThickness
+                                    },
+                                    color = if (isFocused) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    shape = shape
+                                )
                         )
                     }
                 )
             }
         )
+
+        // 48dp touch overlays: lock leading, clear trailing while editing.
+        CertificateValidityIcon(
+            hasSecureConnection = hasSecureConnection,
+            hasCertificateException = hasCertificateException,
+            onConnectionInfoClick = onConnectionInfoClick,
+            modifier = Modifier.align(Alignment.CenterStart)
+        )
+        if (isFocused && textFieldState.text.isNotEmpty()) {
+            IconButton(
+                onClick = {
+                    textFieldState.edit {
+                        replace(0, length, "")
+                        selection = TextRange(0)
+                    }
+                    focusRequester.requestFocus()
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Clear address",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
 
         if (showSuggestions && suggestions.isNotEmpty()) {
             AddressBarSuggestions(
@@ -335,6 +388,7 @@ private fun CertificateValidityIcon(
     hasSecureConnection: Boolean,
     hasCertificateException: Boolean,
     onConnectionInfoClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     // The two booleans encode currentServerCertInfo?.isTrusted:
     // true/false = trusted cert, false/true = cert present but excepted,
@@ -344,7 +398,8 @@ private fun CertificateValidityIcon(
     // connection.
     IconButton(
         onClick = onConnectionInfoClick,
-        enabled = hasSecureConnection || hasCertificateException
+        enabled = hasSecureConnection || hasCertificateException,
+        modifier = modifier.size(48.dp)
     ) {
         Icon(
             imageVector = when {
@@ -360,7 +415,9 @@ private fun CertificateValidityIcon(
             tint = when {
                 hasSecureConnection -> MaterialTheme.colorScheme.primary
                 hasCertificateException -> MaterialTheme.colorScheme.error
-                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                // Full-strength (was alpha 0.5, ~2.3:1); the distinct
+                // contentDescription above carries the state.
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
         )
     }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.DropdownMenu
@@ -18,6 +19,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import mysh.dev.gemcap.domain.GeminiContent
 import mysh.dev.gemcap.domain.LinkIconResolver
@@ -45,13 +49,15 @@ fun LinkContent(
     // DisableSelection keeps link texts out of the page-wide SelectionContainer:
     // unregistered Text gets no selection gesture/toolbar, so a long-press
     // shows only the link menu below. Non-link items stay selectable.
-    // Full-width row so taps beside the glyphs also hit, but height wraps
-    // the text instead of a 48dp minimum: link-dense pages (e.g. BBS) stay
-    // at Lagrange-like compact density instead of ~54dp row pitch.
+    // Full-width row so taps beside the glyphs also hit. Minimum height is
+    // 36dp (not 48dp): a middle path between the WCAG 24dp floor — which
+    // text-height rows (~24dp) only just met at fontScale 1.0 with zero gap —
+    // and full 48dp rows, keeping link-dense pages (e.g. BBS) compact.
     DisableSelection {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 36.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .combinedClickable(
                     // No Role.Link in this Compose version; click labels are
@@ -63,14 +69,16 @@ fun LinkContent(
                     onLongClickLabel = "More options",
                     onLongClick = { showMenu = true },
                     onClick = { onLinkClick(targetUrl) }
-                ),
+                )
+                .semantics { stateDescription = linkIconDescription },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = iconGlyph,
                 style = styles.bodyLarge,
-                color = styles.linkIconColor
+                color = styles.linkIconColor,
+                modifier = Modifier.clearAndSetSemantics { }
             )
             Text(
                 text = highlight(
@@ -98,7 +106,7 @@ fun LinkContent(
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = linkIconDescription
+                        contentDescription = null
                     )
                 }
             )

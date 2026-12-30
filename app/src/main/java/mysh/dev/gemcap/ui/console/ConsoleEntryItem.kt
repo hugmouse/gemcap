@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,6 +33,15 @@ fun ConsoleEntryItem(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val hasDetail = entry.detail != null
+
+    val context = LocalContext.current
+    val reduceMotion = remember(context) {
+        android.provider.Settings.Global.getFloat(
+            context.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        ) == 0f
+    }
 
     val titleColor = when (entry.level) {
         ConsoleLevel.ERROR -> ConsoleColors.error
@@ -57,7 +67,7 @@ fun ConsoleEntryItem(
             lineHeight = 16.sp
         )
 
-        AnimatedVisibility(visible = expanded && hasDetail) {
+        val detailText: @Composable () -> Unit = {
             Text(
                 text = entry.detail.orEmpty(),
                 color = ConsoleColors.textSecondary,
@@ -66,6 +76,13 @@ fun ConsoleEntryItem(
                 lineHeight = 14.sp,
                 modifier = Modifier.padding(start = 64.dp, top = 2.dp)
             )
+        }
+        if (reduceMotion) {
+            if (expanded && hasDetail) detailText()
+        } else {
+            AnimatedVisibility(visible = expanded && hasDetail) {
+                detailText()
+            }
         }
     }
 

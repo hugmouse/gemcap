@@ -104,7 +104,7 @@ fun BookmarkCard(
                         Text(
                             text = "No preview",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -115,13 +115,13 @@ fun BookmarkCard(
                 onClick = onDelete,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .size(32.dp)
+                    .size(48.dp)
             ) {
                 Icon(
                     Icons.Default.Delete,
-                    contentDescription = "Delete bookmark",
+                    contentDescription = "Delete bookmark ${bookmark.title}",
                     modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = MaterialTheme.colorScheme.error
                 )
             }
         }

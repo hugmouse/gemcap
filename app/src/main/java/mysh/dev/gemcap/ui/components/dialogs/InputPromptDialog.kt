@@ -11,22 +11,33 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -51,7 +62,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -59,6 +72,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import mysh.dev.gemcap.domain.InputPromptState
 import mysh.dev.gemcap.util.GeminiUri
@@ -111,6 +126,16 @@ fun InputPromptDialog(
             promptState.requestGeneration,
             promptState.targetUrl
         ) { mutableStateOf("") }
+        // Password visibility toggle: plain remember keyed by the same
+        // prompt identity as inputText above — never saveable, and a new
+        // prompt replacing this one starts masked again.
+        var passwordVisible by remember(
+            promptState.promptId,
+            promptState.isSensitive,
+            promptState.originTabId,
+            promptState.requestGeneration,
+            promptState.targetUrl
+        ) { mutableStateOf(false) }
         val submittedByteLength =
             rememberSubmittedByteLength(promptState.targetUrl, inputText)
         val isOverLimit = submittedByteLength != null &&
@@ -127,6 +152,7 @@ fun InputPromptDialog(
             canSubmit = canSubmit,
             onSubmit = { if (canSubmit) onSubmit(inputText) },
             onDismiss = onDismiss,
+            inputIsBlank = inputText.isBlank(),
             submittedByteLength = submittedByteLength,
             isOverLimit = isOverLimit,
             textField = { compactField ->
@@ -135,21 +161,62 @@ fun InputPromptDialog(
                     onValueChange = { inputText = it },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics {
+                            contentDescription =
+                                promptState.promptText.ifBlank { "Password" }
+                        }
                         .focusRequester(focusRequester)
-                        .then(if (compactField) Modifier.height(40.dp) else Modifier),
+                        .then(
+                            if (compactField) Modifier.heightIn(min = 40.dp)
+                            else Modifier
+                        ),
                     singleLine = true,
                     isError = isOverLimit || submittedByteLength == null,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (passwordVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { passwordVisible = !passwordVisible },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (passwordVisible) {
+                                    Icons.Default.VisibilityOff
+                                } else {
+                                    Icons.Default.Visibility
+                                },
+                                contentDescription = if (passwordVisible) {
+                                    "Hide password"
+                                } else {
+                                    "Show password"
+                                }
+                            )
+                        }
+                    },
                     // Borderless like Lagrange's prompt sheet: the server
-                    // prompt text above the field acts as its label.
+                    // prompt text above the field acts as its label (also
+                    // exposed via the semantics contentDescription above).
+                    // Focus affordance: unfocused stays transparent, focused
+                    // gets the primary border (Material default focused
+                    // thickness) and the container tones up slightly.
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Transparent,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
                         unfocusedBorderColor = Color.Transparent,
-                        errorBorderColor = Color.Transparent,
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        errorContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent
+                        errorBorderColor = MaterialTheme.colorScheme.error,
+                        focusedContainerColor =
+                            MaterialTheme.colorScheme.surfaceVariant,
+                        unfocusedContainerColor =
+                            MaterialTheme.colorScheme.surfaceVariant
+                                .copy(alpha = 0.5f),
+                        errorContainerColor =
+                            MaterialTheme.colorScheme.surfaceVariant
+                                .copy(alpha = 0.5f),
+                        disabledContainerColor =
+                            MaterialTheme.colorScheme.surfaceVariant
+                                .copy(alpha = 0.5f)
                     ),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
@@ -210,6 +277,7 @@ fun InputPromptDialog(
             canSubmit = canSubmit,
             onSubmit = submitInput,
             onDismiss = onDismiss,
+            inputIsBlank = inputText.isBlank(),
             submittedByteLength = submittedByteLength,
             isOverLimit = isOverLimit,
             textField = { compactField ->
@@ -217,18 +285,35 @@ fun InputPromptDialog(
                     state = textFieldState,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics {
+                            contentDescription =
+                                promptState.promptText.ifBlank { "Input required" }
+                        }
                         .focusRequester(focusRequester)
-                        .then(if (compactField) Modifier.height(40.dp) else Modifier),
+                        .then(
+                            if (compactField) Modifier.heightIn(min = 40.dp)
+                            else Modifier
+                        ),
                     // Borderless like Lagrange's prompt sheet (see the
-                    // sensitive branch): prompt text above is the label.
+                    // sensitive branch): prompt text above is the label
+                    // (also exposed via the semantics contentDescription
+                    // above); focused border/container affordance matches
+                    // the sensitive branch.
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Transparent,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
                         unfocusedBorderColor = Color.Transparent,
-                        errorBorderColor = Color.Transparent,
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        errorContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent
+                        errorBorderColor = MaterialTheme.colorScheme.error,
+                        focusedContainerColor =
+                            MaterialTheme.colorScheme.surfaceVariant,
+                        unfocusedContainerColor =
+                            MaterialTheme.colorScheme.surfaceVariant
+                                .copy(alpha = 0.5f),
+                        errorContainerColor =
+                            MaterialTheme.colorScheme.surfaceVariant
+                                .copy(alpha = 0.5f),
+                        disabledContainerColor =
+                            MaterialTheme.colorScheme.surfaceVariant
+                                .copy(alpha = 0.5f)
                     ),
                     isError = isOverLimit || submittedByteLength == null,
                     // Multiline like Lagrange's prompt sheet: long text wraps
@@ -302,6 +387,7 @@ private fun InputPromptDialogChrome(
     canSubmit: Boolean,
     onSubmit: () -> Unit,
     onDismiss: () -> Unit,
+    inputIsBlank: Boolean,
     submittedByteLength: Int?,
     isOverLimit: Boolean,
     textField: @Composable (compactField: Boolean) -> Unit
@@ -310,39 +396,69 @@ private fun InputPromptDialogChrome(
     // rendered inside the activity window instead of a separate
     // Dialog window, so IME insets lift it above the keyboard in
     // both orientations and there is no window-pan clipping in
-    // landscape. The host Box fills the content area; imePadding
-    // shrinks its measured height to the above-keyboard space
-    // (with adjustResize the window already shrinks and the inset
-    // reports 0). Layout mirrors Lagrange's prompt sheet: a header
+    // landscape. The single ime-UNION-navigationBars bottom inset
+    // (per-side max) is applied ONLY to the sheet Surface below —
+    // never to the host Box or any inner container, so it cannot be
+    // applied twice: keyboard hidden -> sheet sits the nav inset
+    // above the bottom; keyboard shown -> the IME bottom (which spans
+    // the nav-bar area) puts the sheet directly on the keyboard top.
+    // The scrim is a sibling that fills the FULL window ignoring
+    // insets, so the inset padding area beside/below the sheet is
+    // dimmed like the rest of the window, never an undimmed band.
+    // Layout mirrors Lagrange's prompt sheet: a header
     // row pinned at the sheet top (Cancel left, Submit right, tiny
     // tier counter centred between them), the server prompt text
     // below it, then the borderless field. Height tiers by the
     // measured above-keyboard height shrink paddings/type/field
     // height so everything fits without scrolling whenever the
-    // space allows; below that, prompt text scrolls while the
-    // header row and field stay pinned. Back dismisses via
+    // space allows; below that, the prompt-text/field column scrolls
+    // while the header row stays pinned. Back dismisses via
     // BackHandler (registered after the screen/address handlers,
-    // so it wins while the sheet is up); scrim tap also dismisses.
+    // so it wins while the sheet is up); scrim tap dismisses ONLY
+    // when the current input is blank (typed input is never silently
+    // discarded that way; Cancel still works).
     BackHandler { onDismiss() }
     val sheetTitle = promptState.promptText.ifBlank {
         if (promptState.isSensitive) "Sensitive input required" else "Input required"
     }
+    // Prompt-text scroll state keyed by the same prompt identity as the
+    // secret-key remembers in InputPromptDialog, so a replacement prompt
+    // in this slot never inherits the previous prompt's scroll offset.
+    val promptScrollState = remember(
+        promptState.promptId,
+        promptState.isSensitive,
+        promptState.originTabId,
+        promptState.requestGeneration,
+        promptState.targetUrl
+    ) { ScrollState(0) }
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding()
+        modifier = Modifier.fillMaxSize()
     ) {
+        // Full-window scrim sibling: no inset padding, so it also dims
+        // the area below/beside the sheet (incl. the Surface's inset pad).
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.32f))
+                .background(
+                    MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f)
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
-                ) { onDismiss() }
+                ) { if (inputIsBlank) onDismiss() }
         )
-        val tiny = maxHeight < 150.dp
-        val compact = maxHeight < 260.dp
+        // Height tiers are by above-inset available height; the matching
+        // union bottom inset itself is applied once, on the Surface only.
+        val density = LocalDensity.current
+        val bottomInset = with(density) {
+            maxOf(
+                WindowInsets.ime.getBottom(density),
+                WindowInsets.navigationBars.getBottom(density)
+            ).toDp()
+        }
+        val availableHeight = maxHeight - bottomInset
+        val tiny = availableHeight < 150.dp
+        val compact = availableHeight < 260.dp
         val containerHorizontalPadding =
             when { tiny -> 12.dp; compact -> 16.dp; else -> 24.dp }
         val containerVerticalPadding =
@@ -352,6 +468,11 @@ private fun InputPromptDialogChrome(
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .windowInsetsPadding(
+                    WindowInsets.ime
+                        .union(WindowInsets.navigationBars)
+                        .only(WindowInsetsSides.Bottom)
+                )
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
                 .semantics { paneTitle = sheetTitle }
@@ -380,7 +501,8 @@ private fun InputPromptDialogChrome(
                 ) {
                     TextButton(
                         onClick = onDismiss,
-                        modifier = if (tiny) Modifier.height(36.dp) else Modifier
+                        modifier = if (tiny) Modifier.heightIn(min = 48.dp)
+                        else Modifier
                     ) {
                         Text("Cancel")
                     }
@@ -397,7 +519,8 @@ private fun InputPromptDialogChrome(
                             SubmittedByteLengthText(
                                 byteLength = submittedByteLength,
                                 isOverLimit = isOverLimit,
-                                style = MaterialTheme.typography.bodySmall
+                                style = MaterialTheme.typography.bodySmall,
+                                singleLine = true
                             )
                         }
                     } else {
@@ -406,7 +529,8 @@ private fun InputPromptDialogChrome(
                     TextButton(
                         onClick = onSubmit,
                         enabled = canSubmit,
-                        modifier = if (tiny) Modifier.height(36.dp) else Modifier
+                        modifier = if (tiny) Modifier.heightIn(min = 48.dp)
+                        else Modifier
                     ) {
                         Text("Submit", fontWeight = FontWeight.SemiBold)
                     }
@@ -415,7 +539,7 @@ private fun InputPromptDialogChrome(
                 Column(
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(promptScrollState)
                 ) {
                     if (promptState.promptText.isNotBlank()) {
                         Text(
@@ -425,8 +549,11 @@ private fun InputPromptDialogChrome(
                         )
                         Spacer(modifier = Modifier.height(sectionGap))
                     }
+                    // Inside the scrolling column so large system font
+                    // scales (which grow the field past its tiny-tier
+                    // minimum) scroll into view instead of clipping.
+                    textField(tiny)
                 }
-                textField(tiny)
             }
         }
     }
@@ -451,26 +578,37 @@ private fun rememberSubmittedByteLength(targetUrl: String, inputText: String): I
 private fun SubmittedByteLengthText(
     byteLength: Int?,
     isOverLimit: Boolean,
-    style: TextStyle = TextStyle.Default
+    style: TextStyle = TextStyle.Default,
+    // Tiny-tier header slot: one ellipsized line so a large-font counter
+    // can never blow up the header row height.
+    singleLine: Boolean = false
 ) {
+    val maxLines = if (singleLine) 1 else Int.MAX_VALUE
+    val overflow = if (singleLine) TextOverflow.Ellipsis else TextOverflow.Clip
     if (byteLength == null) {
         Text(
             text = "Invalid URL",
             color = MaterialTheme.colorScheme.error,
-            style = style
+            style = style,
+            maxLines = maxLines,
+            overflow = overflow
         )
     } else if (isOverLimit) {
         Text(
             text = "URL too long: $byteLength / ${GeminiUri.MAX_URI_BYTES} bytes",
             color = MaterialTheme.colorScheme.error,
-            style = style
+            style = style,
+            maxLines = maxLines,
+            overflow = overflow
         )
     } else {
         Text(
             text = "${GeminiUri.MAX_URI_BYTES - byteLength} bytes remaining" +
                 " · $byteLength / ${GeminiUri.MAX_URI_BYTES}",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = style
+            style = style,
+            maxLines = maxLines,
+            overflow = overflow
         )
     }
 }

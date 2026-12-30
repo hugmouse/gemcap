@@ -15,7 +15,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -30,7 +30,10 @@ fun PassphraseDialog(
     onDismiss: () -> Unit,
     onSubmit: (String) -> Unit
 ) {
-    var passphrase by rememberSaveable { mutableStateOf("") }
+    // Plain remember, deliberately NOT saveable: a passphrase must never
+    // land in the saved-state Bundle. Rotation/process death loses the
+    // typed passphrase and the user retypes; that is intended.
+    var passphrase by remember { mutableStateOf("") }
     val submitIfValid = {
         if (passphrase.isNotBlank()) {
             onSubmit(passphrase)

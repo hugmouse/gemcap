@@ -3,6 +3,7 @@ package mysh.dev.gemcap.ui.theme
 import androidx.compose.ui.graphics.Color
 import mysh.dev.gemcap.domain.CapsuleIdentity
 import kotlin.math.abs
+import kotlin.math.pow
 
 data class CapsuleStyle(
     val backgroundColor: Color,
@@ -29,6 +30,13 @@ object CapsuleStyleGenerator {
     // Lagrange: src/ui/color.h:249 (minSat_HSLColor)
     private const val MIN_SAT_HSL = 0.013f
     private const val SATURATION_PREFERENCE = 1f
+
+    // WCAG contrast guard (see applyContrastGuard): text/banner pairings
+    // must reach at least 4.5:1. Lightness steps are bounded so the seeded
+    // palette is adjusted minimally and never loops.
+    private const val MIN_CONTRAST_RATIO = 4.5f
+    private const val CONTRAST_LUM_STEP = 0.02f
+    private const val MAX_CONTRAST_STEPS = 50
 
     private enum class Theme {
         COLORFUL_DARK,
@@ -207,6 +215,7 @@ object CapsuleStyleGenerator {
         applySaturationPreference(palette)
         applySeededThemeColors(palette, core, theme, isDarkMode, identity.paletteSeed)
         setDerivedThemeColors(palette, core, theme)
+        applyContrastGuard(palette)
 
         return CapsuleStyle(
             backgroundColor = palette[ColorId.BACKGROUND].asComposeColor(),
@@ -683,6 +692,109 @@ object CapsuleStyleGenerator {
             lum = lum.coerceIn(0f, 1f),
             alpha = color.alpha
         )
+    }
+
+    /**
+     * WCAG 2.x contrast guard for the text/background pairings this
+     * generator actually renders. The seeded-palette heuristics above only
+     * enforce RGB-delta separation, which can still produce e.g. saturated
+     * orange text on a pale lavender background at well under 4.5:1.
+     * Each pairing below is checked, and a failing foreground color has
+     * only its HSL lightness stepped (hue/saturation untouched, so the
+     * seeded character is kept) toward whichever of black/white gives the
+     * better ratio against its background, until the ratio passes or the
+     * lightness bound is reached (bounded iterations; black or white
+     * always reaches 4.5:1 against any background).
+     */
+    private fun applyContrastGuard(palette: ThemePalette) {
+        fun guard(foregroundId: ColorId, backgroundId: ColorId) {
+            palette[foregroundId] =
+                ensureContrastRgba(palette[foregroundId], palette[backgroundId])
+        }
+        guard(ColorId.PARAGRAPH, ColorId.BACKGROUND)
+        guard(ColorId.HEADING1, ColorId.BACKGROUND)
+        guard(ColorId.HEADING2, ColorId.BACKGROUND)
+        guard(ColorId.HEADING3, ColorId.BACKGROUND)
+        guard(ColorId.QUOTE, ColorId.BACKGROUND)
+        guard(ColorId.LINK_TEXT, ColorId.BACKGROUND)
+        guard(ColorId.PREFORMATTED, ColorId.BACKGROUND_ALT_TEXT)
+        guard(ColorId.INLINE_CONTENT_METADATA, ColorId.BACKGROUND_ALT_TEXT)
+        guard(ColorId.BANNER_TITLE, ColorId.BANNER_BACKGROUND)
+        guard(ColorId.BANNER_ICON, ColorId.BANNER_BACKGROUND)
+    }
+
+    private fun ensureContrastRgba(
+        foreground: Rgba8,
+        background: Rgba8,
+        minRatio: Float = MIN_CONTRAST_RATIO
+    ): Rgba8 {
+        if (contrastRatio(foreground, background) >= minRatio) return foreground
+
+        val bgLum = relativeLuminance(background)
+        val whiteRatio = 1.05f / (bgLum + 0.05f)
+        val blackRatio = (bgLum + 0.05f) / 0.05f
+        val lighten = whiteRatio >= blackRatio
+
+        var adjusted = hsl(foreground)
+        var steps = 0
+        while (steps < MAX_CONTRAST_STEPS) {
+            steps++
+            val newLum = (adjusted.lum + if (lighten) CONTRAST_LUM_STEP else -CONTRAST_LUM_STEP)
+                .coerceIn(0f, 1f)
+            adjusted = adjusted.copy(lum = newLum)
+            val candidate = rgb(adjusted)
+            if (contrastRatio(candidate, background) >= minRatio) {
+                return candidate.copy(a = foreground.a)
+            }
+            if (newLum <= 0f || newLum >= 1f) break
+        }
+        val endpoint = rgb(adjusted.copy(lum = if (lighten) 1f else 0f))
+        return endpoint.copy(a = foreground.a)
+    }
+
+    /**
+     * [Color] form of the contrast guard, for callers (TabChrome) that
+     * pick capsule colors against Material surfaces the generator cannot
+     * see. Returns [foreground] unchanged when it already passes.
+     * Contrast is computed on the opaque RGB components.
+     */
+    internal fun ensureContrast(
+        foreground: Color,
+        background: Color,
+        minRatio: Float = MIN_CONTRAST_RATIO
+    ): Color {
+        val fg = foreground.toRgba8()
+        val bg = background.toRgba8()
+        if (contrastRatio(fg, bg) >= minRatio) return foreground
+        return ensureContrastRgba(fg, bg, minRatio).asComposeColor()
+            .copy(alpha = foreground.alpha)
+    }
+
+    private fun Color.toRgba8(): Rgba8 = Rgba8(
+        r = quantize8(red),
+        g = quantize8(green),
+        b = quantize8(blue),
+        a = quantize8(alpha)
+    )
+
+    private fun contrastRatio(first: Rgba8, second: Rgba8): Float {
+        val firstLum = relativeLuminance(first)
+        val secondLum = relativeLuminance(second)
+        val lighter = maxOf(firstLum, secondLum)
+        val darker = minOf(firstLum, secondLum)
+        return (lighter + 0.05f) / (darker + 0.05f)
+    }
+
+    // WCAG relative luminance: linearize each sRGB channel, then weight.
+    private fun relativeLuminance(color: Rgba8): Float {
+        return 0.2126f * linearize(color.r / 255f) +
+            0.7152f * linearize(color.g / 255f) +
+            0.0722f * linearize(color.b / 255f)
+    }
+
+    private fun linearize(channel: Float): Float {
+        val c = channel.coerceIn(0f, 1f)
+        return if (c <= 0.04045f) c / 12.92f else ((c + 0.055f) / 1.055f).pow(2.4f)
     }
 
     private fun isDarkTheme(theme: Theme): Boolean {

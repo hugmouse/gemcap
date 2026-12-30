@@ -27,11 +27,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import mysh.dev.gemcap.ui.components.CapsuleTabIcon
 import mysh.dev.gemcap.ui.theme.rememberTabChrome
 import mysh.dev.gemcap.ui.model.TabState
+
+// Shared preview-capture crop constants: the chrome heights (dp) cropped
+// from the top of the full-window capture before the bitmap is stored as a
+// tab preview (capture side in BrowserScreen.kt; this card only renders
+// the already-cropped bitmap, center-cropped into the preview box).
+internal const val CHROME_PREVIEW_CROP_CONTROL_BAR_DP = 56
+internal const val CHROME_PREVIEW_CROP_TAB_STRIP_DP = 48
 
 @Composable
 fun TabCard(
@@ -52,12 +61,20 @@ fun TabCard(
         MaterialTheme.colorScheme.surfaceVariant
     }
 
+    val closeTabLabel = "Close " + tab.title.ifBlank {
+        tab.url.removePrefix("gemini://").ifBlank { "New Tab" }
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(aspectRatio)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onSelected),
+            .clickable(onClick = onSelected)
+            // After clickable so stateDescription lands on the clickable node.
+            .semantics {
+                if (isActive) stateDescription = "Current tab"
+            },
         colors = CardDefaults.cardColors(containerColor = cardColor),
         shape = RoundedCornerShape(12.dp)
     ) {
@@ -109,9 +126,12 @@ fun TabCard(
                     contentAlignment = Alignment.Center
                 ) {
                     tab.previewBitmap?.let { bitmap ->
+                        // Decorative: the bitmap duplicates the page itself;
+                        // null so TalkBack does not announce it a second time
+                        // (the card title/URL already identify the tab).
                         Image(
                             bitmap = bitmap,
-                            contentDescription = "Tab preview",
+                            contentDescription = null,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop
                         )
@@ -120,7 +140,7 @@ fun TabCard(
                         Text(
                             text = "No preview",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -135,7 +155,7 @@ fun TabCard(
             ) {
                 Icon(
                     Icons.Default.Close,
-                    contentDescription = "Close Tab",
+                    contentDescription = closeTabLabel,
                     modifier = Modifier.size(18.dp)
                 )
             }

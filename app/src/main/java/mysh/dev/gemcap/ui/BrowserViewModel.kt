@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import android.view.View
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -17,6 +18,7 @@ import androidx.compose.ui.unit.Density
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.Player
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -139,6 +141,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         private set
 
     val snackbarHostState = SnackbarHostState()
+
+    // Fullscreen-video open state, held here (not in composition) so the
+    // fullscreen dialog survives rotation/activity recreation. The player
+    // itself is the shared GemcapPlayerManager player, so holding its
+    // reference keeps the dialog bound to the same playback.
+    var fullscreenVideoPlayer by mutableStateOf<Player?>(null)
+        private set
+
+    val isFullscreenVideo: Boolean
+        get() = fullscreenVideoPlayer != null
+
+    fun enterFullscreenVideo(player: Player) {
+        fullscreenVideoPlayer = player
+    }
+
+    fun exitFullscreenVideo() {
+        fullscreenVideoPlayer = null
+    }
 
 
     // Managers
@@ -2021,7 +2041,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                     getApplication<Application>().getString(R.string.identity_export_failed)
                 }
-                snackbarHostState.showSnackbar(message)
+                snackbarHostState.showSnackbar(
+                    message,
+                    duration = if (exportResult.isFailure) SnackbarDuration.Long else SnackbarDuration.Short
+                )
             }
         }
     }
@@ -2328,7 +2351,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (bytes == null) {
                     withContext(Dispatchers.Main) {
                         snackbarHostState.showSnackbar(
-                            getApplication<Application>().getString(R.string.embedded_media_download_unavailable, fileName)
+                            getApplication<Application>().getString(R.string.embedded_media_download_unavailable, fileName),
+                            duration = SnackbarDuration.Long
                         )
                     }
                     return@launch
@@ -2345,7 +2369,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     result.fold(
                         onSuccess = { "Saved to $it" },
                         onFailure = { "Download failed: ${it.message}" }
-                    )
+                    ),
+                    duration = if (result.isFailure) SnackbarDuration.Long else SnackbarDuration.Short
                 )
             }
         }

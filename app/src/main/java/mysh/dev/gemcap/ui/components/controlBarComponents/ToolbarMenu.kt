@@ -1,6 +1,7 @@
 package mysh.dev.gemcap.ui.components.controlBarComponents
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Bookmark
@@ -10,6 +11,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Bookmarks
@@ -21,6 +23,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 
 @Composable
 fun ToolbarMenu(
@@ -43,10 +47,15 @@ fun ToolbarMenu(
     // compile unchanged; enabled iff canGoForward. onForward already
     // exists in the navigation callbacks (FeatureCallbacks.onForward).
     canGoForward: Boolean = false,
-    onForward: () -> Unit = {}
+    onForward: () -> Unit = {},
+    // Always-present Refresh (compact mode has no inline Refresh button, so
+    // this is the keyboard/switch-accessible refresh path there; harmless
+    // duplicate alongside the inline button in non-compact mode). Trailing
+    // default keeps existing callers source-compatible.
+    onRefresh: () -> Unit = {}
 ) {
     Box {
-        IconButton(onClick = onMenuClick) {
+        IconButton(onClick = onMenuClick, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Default.MoreVert, contentDescription = "Menu")
         }
 
@@ -54,6 +63,16 @@ fun ToolbarMenu(
             expanded = showMenu,
             onDismissRequest = onMenuDismiss
         ) {
+            DropdownMenuItem(
+                text = { Text("Refresh") },
+                onClick = {
+                    onRefresh()
+                    onMenuDismiss()
+                },
+                leadingIcon = {
+                    Icon(Icons.Default.Refresh, contentDescription = null)
+                }
+            )
             if (isCompactMode) {
                 DropdownMenuItem(
                     text = { Text("Forward") },

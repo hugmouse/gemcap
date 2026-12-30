@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -53,7 +54,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,7 +70,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -78,6 +82,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -97,6 +102,8 @@ import mysh.dev.gemcap.ui.components.CertificateWarningPage
 import mysh.dev.gemcap.ui.components.ControlBar
 import mysh.dev.gemcap.ui.components.DialogOrchestrator
 import mysh.dev.gemcap.ui.components.TopTabStrip
+import mysh.dev.gemcap.ui.components.cards.CHROME_PREVIEW_CROP_CONTROL_BAR_DP
+import mysh.dev.gemcap.ui.components.cards.CHROME_PREVIEW_CROP_TAB_STRIP_DP
 import androidx.media3.common.Player
 import mysh.dev.gemcap.media.GemcapPlayerManager
 import mysh.dev.gemcap.ui.content.ContentActions
@@ -117,6 +124,20 @@ import mysh.dev.gemcap.util.ScreenshotUtils
 
 private const val TAG = "Recomposition"
 private val MAX_CONTENT_WIDTH = 680.dp
+
+// Unified expanded-width threshold (600dp): the single boundary used by
+// BrowserScreen (compact toolbar/chrome), TabSwitcherScreen (tablet grid)
+// and any other width-expanded decision in these files, so they cannot
+// disagree at exactly 600dp.
+internal val EXPANDED_WIDTH = 600.dp
+
+internal fun isExpandedWidth(maxWidth: Dp): Boolean = maxWidth >= EXPANDED_WIDTH
+
+// Compact-height threshold: below this available height a landscape phone
+// must not get tablet chrome (tab strip) just because its width is expanded.
+internal val COMPACT_HEIGHT = 500.dp
+
+internal fun isCompactHeight(height: Dp): Boolean = height < COMPACT_HEIGHT
 
 private inline fun logRecomposition(message: () -> String) {
     if (BuildConfig.DEBUG) {
@@ -190,7 +211,8 @@ fun BrowserScreen(
     }
 
     val windowInfo = LocalWindowInfo.current
-    val isCompactMode = with(density) { windowInfo.containerSize.width.toDp() < 600.dp }
+    val isCompactMode = !isExpandedWidth(with(density) { windowInfo.containerSize.width.toDp() })
+    val heightIsCompact = isCompactHeight(with(density) { windowInfo.containerSize.height.toDp() })
 
     val addressBarState by remember {
         derivedStateOf {
@@ -263,12 +285,15 @@ fun BrowserScreen(
     // inset + 56dp ControlBar (+ 48dp TopTabStrip when not compact).
     // Compact chrome is only ~inset+56dp, so 110dp ate past the 16dp
     // content padding and clipped the heading; wide chrome is
-    // ~inset+104dp, so 110dp left a toolbar sliver. Computed here in
+    // ~inset+104dp, so 110dp left a toolbar sliver. The tab-strip part is
+    // also omitted at compact height, matching BrowserControlBar hiding the
+    // strip there. Computed here in
     // composition (safeDrawing is a @Composable read); the capture
     // lambda below only uses the resulting plain Int.
     val previewTopCropDp = kotlin.math.ceil(
         WindowInsets.safeDrawing.getTop(density) / density.density
-    ).toInt() + 56 + if (isCompactMode) 0 else 48
+    ).toInt() + CHROME_PREVIEW_CROP_CONTROL_BAR_DP +
+        if (isCompactMode || heightIsCompact) 0 else CHROME_PREVIEW_CROP_TAB_STRIP_DP
 
     val captureActiveTabPreview: () -> Unit = {
         val topCropDp = previewTopCropDp
@@ -298,6 +323,9 @@ fun BrowserScreen(
         snackbarHostState = snackbarHostState,
         callbacks = callbacks,
         playerManager = viewModel.playerManager,
+        fullscreenVideoPlayer = viewModel.fullscreenVideoPlayer,
+        onEnterFullscreenVideo = viewModel::enterFullscreenVideo,
+        onExitFullscreenVideo = viewModel::exitFullscreenVideo,
         consolePanel = { ConsoleContent(viewModel, callbacks) }
     )
 }
@@ -317,11 +345,16 @@ private fun BrowserScaffold(
     snackbarHostState: SnackbarHostState,
     callbacks: BrowserCallbacks,
     playerManager: GemcapPlayerManager,
+    // Fullscreen-video open state is ViewModel-held (see BrowserViewModel)
+    // so the dialog survives rotation/activity recreation; the only
+    // trigger remains EmbeddedMediaContent's onFullscreen callback.
+    fullscreenVideoPlayer: Player?,
+    onEnterFullscreenVideo: (Player) -> Unit,
+    onExitFullscreenVideo: () -> Unit,
     consolePanel: @Composable () -> Unit
 ) {
     logRecomposition { ">>> BrowserScaffold" }
 
-    var fullscreenPlayer by remember { mutableStateOf<Player?>(null) }
     // "Edit address" requests from the error page: incrementing focuses the
     // address bar with its current text selected (see AddressBar, which
     // consumes each value exactly once). Saveable so the counter survives
@@ -339,20 +372,57 @@ private fun BrowserScaffold(
     val isAtHome = activeTab?.url == homePageUrl
     val shouldGoHome = activeTab != null && !canGoBack && !isAtHome
 
-    BackHandler(
+    // Back precedence (last composed enabled handler wins): Dialog windows
+    // first, then later-composed surfaces (tab switcher, panel screens,
+    // prompt sheet), then AddressBar's focused-edit handler, then this
+    // root history/search handler. The console handler composed directly
+    // below this one therefore wins over it while the console is open;
+    // this handler is additionally disabled while the console is up so
+    // history back can never fire underneath the console panel (the
+    // load-bearing gate — the dedicated handler is the second layer).
+    // Another agent's ConsoleSheet may also register a handler even later;
+    // either way it closes the console, never history.
+    PredictiveBackHandler(
         enabled = (toolbarState.searchActive || canGoBack || shouldGoHome) &&
                 !showTabSwitcher &&
                 !panelState.showBookmarks &&
                 !panelState.showHistory &&
-                !panelState.showSettings
-    ) {
-        when {
-            toolbarState.searchActive -> callbacks.onToggleSearch()
-            canGoBack -> callbacks.onBack()
-            shouldGoHome -> callbacks.onHome()
+                !panelState.showSettings &&
+                !panelState.showConsole
+    ) { progress ->
+        try {
+            // No visual response during gesture progress; collecting the
+            // flow registers this as a predictive-back handled gesture so
+            // the system does not play the "app closing" animation.
+            progress.collect { }
+            // Gesture completed: same action the old BackHandler ran.
+            // Re-check the panel/console gates at completion time (a
+            // gesture can start in the same frame a panel opens) so the
+            // history action can never land underneath an open surface.
+            if (showTabSwitcher || panelState.showBookmarks || panelState.showHistory ||
+                panelState.showSettings || panelState.showConsole
+            ) {
+                return@PredictiveBackHandler
+            }
+            when {
+                toolbarState.searchActive -> callbacks.onToggleSearch()
+                canGoBack -> callbacks.onBack()
+                shouldGoHome -> callbacks.onHome()
+            }
+        } catch (e: CancellationException) {
+            // Gesture cancelled: no action, just propagate cancellation.
+            throw e
         }
     }
 
+    BackHandler(enabled = panelState.showConsole) {
+        callbacks.onDismissConsole()
+    }
+
+    // Single outermost Box: Scaffold first, then the tab switcher and the
+    // DialogOrchestrator full-screen panels, and the SnackbarHost LAST so
+    // snackbars draw above those panels instead of expiring unseen beneath
+    // them (true Dialog windows still own their windows above everything).
     Box(modifier = modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -369,8 +439,7 @@ private fun BrowserScaffold(
                     addressFocusRequest = addressFocusRequest,
                     onCaptureActiveTabPreview = onCaptureActiveTabPreview
                 )
-            },
-            snackbarHost = { SnackbarHost(snackbarHostState) }
+            }
         ) { innerPadding ->
             Column(
                 modifier = Modifier
@@ -383,7 +452,7 @@ private fun BrowserScaffold(
                     searchState = contentState.searchState,
                     callbacks = callbacks,
                     playerManager = playerManager,
-                    onFullscreen = { player -> fullscreenPlayer = player },
+                    onFullscreen = onEnterFullscreenVideo,
                     onEditAddress = { addressFocusRequest++ },
                     onCaptureActiveTabPreview = onCaptureActiveTabPreview,
                     modifier = Modifier.weight(1f)
@@ -393,34 +462,45 @@ private fun BrowserScaffold(
                 }
             }
         }
-    }
 
-    if (showTabSwitcher) {
-        TabSwitcherOverlay(
-            tabs = tabsState.tabs,
-            activeTabId = tabsState.activeTabId,
-            onDismiss = onDismissTabSwitcher,
+        if (showTabSwitcher) {
+            TabSwitcherOverlay(
+                tabs = tabsState.tabs,
+                activeTabId = tabsState.activeTabId,
+                onDismiss = onDismissTabSwitcher,
+                callbacks = callbacks
+            )
+        }
+
+        DialogOrchestrator(
+            dialogState = dialogsState.dialogState,
+            panelState = panelState,
+            settingsState = dialogsState.settingsState,
+            certificateState = dialogsState.certificateState,
+            bookmarks = dialogsState.bookmarks,
+            history = dialogsState.history,
+            currentHost = dialogsState.currentHost,
+            currentPath = dialogsState.currentPath,
+            currentPageUrl = activeTab?.url ?: "",
             callbacks = callbacks
         )
-    }
 
-    DialogOrchestrator(
-        dialogState = dialogsState.dialogState,
-        panelState = panelState,
-        settingsState = dialogsState.settingsState,
-        certificateState = dialogsState.certificateState,
-        bookmarks = dialogsState.bookmarks,
-        history = dialogsState.history,
-        currentHost = dialogsState.currentHost,
-        currentPath = dialogsState.currentPath,
-        currentPageUrl = activeTab?.url ?: "",
-        callbacks = callbacks
-    )
+        fullscreenVideoPlayer?.let { player ->
+            FullscreenVideoDialog(
+                player = player,
+                onDismiss = onExitFullscreenVideo
+            )
+        }
 
-    fullscreenPlayer?.let { player ->
-        FullscreenVideoDialog(
-            player = player,
-            onDismiss = { fullscreenPlayer = null }
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal
+                    )
+                )
         )
     }
 }
@@ -457,6 +537,12 @@ private fun BrowserControlBar(
 ) {
     logRecomposition { ">>> BrowserControlBar" }
 
+    // Compact height (e.g. landscape phone): hide the tab strip even when
+    // the width is expanded, so tablet chrome does not eat the short axis.
+    val density = LocalDensity.current
+    val windowInfo = LocalWindowInfo.current
+    val heightIsCompact = isCompactHeight(with(density) { windowInfo.containerSize.height.toDp() })
+
     Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
         Column(
             modifier = Modifier.windowInsetsPadding(
@@ -465,7 +551,7 @@ private fun BrowserControlBar(
                 )
             )
         ) {
-            if (!toolbarState.isCompactMode) {
+            if (!toolbarState.isCompactMode && !heightIsCompact) {
                 TabStripSection(
                     tabs = tabsState.tabs,
                     activeTabId = tabsState.activeTabId,
@@ -620,7 +706,9 @@ private fun BrowserContent(
 @Composable
 private fun LoadingIndicator(modifier: Modifier = Modifier) {
     logRecomposition { ">>> LoadingIndicator" }
-    CircularProgressIndicator(modifier = modifier)
+    CircularProgressIndicator(
+        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite }
+    )
 }
 
 @Composable

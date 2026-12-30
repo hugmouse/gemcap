@@ -19,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import mysh.dev.gemcap.ui.callbacks.BrowserCallbacks
 import mysh.dev.gemcap.ui.components.controlBarComponents.AddressBar
@@ -119,7 +121,14 @@ fun ControlBar(
             } else {
                 IconButton(
                     onClick = { callbacks.onIdentityClick() },
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics(mergeDescendants = true) {
+                            // Only the active flag is passed in (no identity
+                            // name), so the state is reported generically.
+                            stateDescription = if (toolbarState.hasActiveIdentity)
+                                "Identity active" else "No identity"
+                        }
                 ) {
                     Icon(
                         Icons.Default.Person,
@@ -160,7 +169,9 @@ fun ControlBar(
             onSetAsHomePage = { callbacks.onSetAsHomePage() },
             onSettingsClick = { callbacks.onShowSettings() },
             canGoForward = toolbarState.canGoForward,
-            onForward = { callbacks.onForward() }
+            onForward = { callbacks.onForward() },
+            // Same refresh action NavigationButtons receives inline.
+            onRefresh = { callbacks.onRefresh() }
         )
     }
 }

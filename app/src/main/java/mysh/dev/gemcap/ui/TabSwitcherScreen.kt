@@ -1,7 +1,9 @@
 package mysh.dev.gemcap.ui
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -41,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import mysh.dev.gemcap.ui.components.cards.TabCard
 import mysh.dev.gemcap.ui.model.TabState
@@ -59,11 +63,27 @@ fun TabSwitcherScreen(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    BackHandler(onBack = onDismiss)
+    // Predictive back: collect the gesture (no visual progress response)
+    // and dismiss on completion; a cancelled gesture does nothing. This
+    // handler is composed by the switcher, after BrowserScreen's root
+    // history handler, so it wins while the switcher is up.
+    PredictiveBackHandler { progress ->
+        try {
+            progress.collect { }
+            onDismiss()
+        } catch (e: CancellationException) {
+            throw e
+        }
+    }
 
     // Saveable so the grid scroll position survives activity recreation on
     // rotation (no android:configChanges), matching the switcher's visibility.
-    val gridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
+    // On a fresh open (nothing saved to restore) the grid starts at the
+    // active tab instead of the first tab.
+    val activeIndex = tabs.indexOfFirst { it.id == activeTabId }.coerceAtLeast(0)
+    val gridState = rememberSaveable(saver = LazyGridState.Saver) {
+        LazyGridState(firstVisibleItemIndex = activeIndex)
+    }
 
     // Tab-id anchor for column-count changes: the saver restores a numeric
     // first-visible index, which points at a different tab if the list
@@ -133,7 +153,7 @@ fun TabSwitcherScreen(
         // landscape phone is >600dp wide but is not a tablet, and giving it
         // 280dp cells at a wide 1.6 aspect left oversized cards bunched in
         // the top-left with the rest of the grid scrolled off / empty.
-        val isTablet = minOf(this.maxWidth, this.maxHeight) > 600.dp
+        val isTablet = isExpandedWidth(minOf(this.maxWidth, this.maxHeight))
         val gridMinSize = if (isTablet) 280.dp else 160.dp
         val cardAspectRatio = if (isTablet) 1.6f else 0.75f
 
@@ -162,7 +182,10 @@ fun TabSwitcherScreen(
                         text = "${tabs.size} tabs",
                         style = MaterialTheme.typography.titleMedium
                     )
-                    IconButton(onClick = onDismiss) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(48.dp)
+                    ) {
                         Icon(Icons.Default.Close, contentDescription = "Close")
                     }
                 }
@@ -172,6 +195,7 @@ fun TabSwitcherScreen(
             LazyVerticalGrid(
                 state = gridState,
                 columns = GridCells.Adaptive(minSize = gridMinSize),
+                flingBehavior = rememberSnapFlingBehavior(gridState, SnapPosition.Start),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()

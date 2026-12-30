@@ -2,7 +2,7 @@ name: Android CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, 'dev/**']
   pull_request:
   workflow_dispatch:
 
@@ -36,8 +36,10 @@ jobs:
       - name: Install Android SDK platform
         run: sdkmanager "platforms;android-36"
 
-      - name: Build debug APK and run lint
-        run: ./gradlew --stacktrace assembleDebug lintDebug
+      - name: Build debug APK, run lint and unit tests, build release bundle
+        # No keystore.properties in CI, so bundleRelease is unsigned by
+        # design (signing config is conditional); it still exercises R8.
+        run: ./gradlew --stacktrace assembleDebug lintDebug :app:testDebugUnitTest :app:bundleRelease
 
       - name: Upload lint reports
         if: always()

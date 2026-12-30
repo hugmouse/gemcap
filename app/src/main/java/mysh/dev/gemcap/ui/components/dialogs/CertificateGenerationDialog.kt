@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -23,12 +24,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import mysh.dev.gemcap.network.IdentityParams
 
@@ -41,14 +44,16 @@ fun IdentityGenerationDialog(
     onGenerate: (IdentityParams) -> Unit,
     onCancel: () -> Unit
 ) {
-    var commonName by remember { mutableStateOf("") }
-    var showAdvanced by remember { mutableStateOf(false) }
+    // Saveable so rotation preserves everything typed/selected here.
+    // None of these fields are secrets, so the saved-state Bundle is safe.
+    var commonName by rememberSaveable { mutableStateOf("") }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
 
     // Advanced fields
-    var email by remember { mutableStateOf("") }
-    var organization by remember { mutableStateOf("") }
-    var country by remember { mutableStateOf("") }
-    var validityYears by remember { mutableFloatStateOf(1f) }
+    var email by rememberSaveable { mutableStateOf("") }
+    var organization by rememberSaveable { mutableStateOf("") }
+    var country by rememberSaveable { mutableStateOf("") }
+    var validityYears by rememberSaveable { mutableStateOf(1f) }
 
     val isValid = commonName.isNotBlank()
 
@@ -82,7 +87,12 @@ fun IdentityGenerationDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clickable { showAdvanced = !showAdvanced }
+                        .semantics {
+                            stateDescription =
+                                if (showAdvanced) "Expanded" else "Collapsed"
+                        }
                         .padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -141,7 +151,14 @@ fun IdentityGenerationDialog(
                             onValueChange = { validityYears = it },
                             valueRange = 1f..10f,
                             steps = 8,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics {
+                                    contentDescription = "Validity period"
+                                    val years = validityYears.toInt()
+                                    stateDescription =
+                                        if (years == 1) "1 year" else "$years years"
+                                }
                         )
                     }
                 }

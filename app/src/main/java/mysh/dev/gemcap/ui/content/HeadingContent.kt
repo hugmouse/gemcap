@@ -2,6 +2,9 @@ package mysh.dev.gemcap.ui.content
 
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import mysh.dev.gemcap.domain.GeminiContent
 import mysh.dev.gemcap.util.highlight
 
@@ -24,6 +27,7 @@ fun HeadingContent(
     Text(
         text = highlight(item.text, searchQuery, styles.highlightColor),
         style = style,
-        color = color
+        color = color,
+        modifier = Modifier.semantics { heading() }
     )
 }

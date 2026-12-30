@@ -1,5 +1,6 @@
 package mysh.dev.gemcap.ui.content
 
+import android.provider.Settings
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
@@ -30,19 +31,25 @@ fun ImageContent(
 ) {
     val context = LocalContext.current
     var showMenu by remember { mutableStateOf(false) }
+    val reducedMotion = rememberReducedMotion()
 
     Box {
         AsyncImage(
             model = ImageRequest.Builder(context)
                 .data(item.data.bytes)
-                .crossfade(true)
+                .crossfade(!reducedMotion)
                 .build(),
             contentDescription = "Image from ${item.url}",
             modifier = Modifier
                 .widthIn(max = 600.dp)
+                // onClick is a required combinedClickable parameter in this
+                // Compose version, so the no-op lambda stays; with no
+                // onClickLabel it announces no click action. Only the real
+                // long-click (context menu) is labelled.
                 .combinedClickable(
-                    onClick = { },
-                    onLongClick = { showMenu = true }
+                    onLongClickLabel = "More options",
+                    onLongClick = { showMenu = true },
+                    onClick = { }
                 ),
             contentScale = ContentScale.Fit
         )
@@ -75,6 +82,23 @@ fun ImageContent(
                     }
                 )
             }
+        }
+    }
+}
+
+/** True when the system animator duration scale is 0 (animations off / reduced motion). */
+@Composable
+private fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        try {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        } catch (_: Exception) {
+            false
         }
     }
 }

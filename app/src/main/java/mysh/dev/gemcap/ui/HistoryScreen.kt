@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -92,7 +93,10 @@ fun HistoryScreen(
             )
 
             if (history.isEmpty()) {
-                EmptyStateBox(message = stringResource(R.string.history_empty_text))
+                EmptyStateBox(
+                    message = stringResource(R.string.history_empty_text),
+                    icon = Icons.Default.History
+                )
             } else {
                 LazyColumn(
                     modifier = Modifier

@@ -1,6 +1,7 @@
 package mysh.dev.gemcap.ui.content
 
 import android.graphics.BitmapFactory
+import android.provider.Settings
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,6 +56,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.annotation.OptIn
@@ -159,12 +162,23 @@ private fun CollapsedMediaCard(
         MediaType.VIDEO -> stringResource(R.string.embedded_media_action_load_video)
         MediaType.UNKNOWN -> stringResource(R.string.embedded_media_action_load_file)
     }
+    // Short TalkBack action label for the click (the visual actionText is
+    // phrased as a "Tap to …" hint). Hardcoded like LinkContent's labels,
+    // as strings.xml has no short-verb equivalents.
+    val loadActionLabel = when (mediaType) {
+        MediaType.IMAGE -> "View image"
+        MediaType.AUDIO -> "Load audio"
+        MediaType.VIDEO -> "Load video"
+        MediaType.UNKNOWN -> "Load file"
+    }
 
     Box {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .combinedClickable(
+                    onClickLabel = loadActionLabel,
+                    onLongClickLabel = "More options",
                     onClick = onLoadClick,
                     onLongClick = { showMenu = true }
                 )
@@ -401,6 +415,23 @@ private fun LoadedMediaCard(
     )
 }
 
+/** True when the system animator duration scale is 0 (animations off / reduced motion). */
+@Composable
+private fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        try {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
+
 private fun formatBytes(size: Long): String {
     return when {
         size < 1024L -> "${size}B"
@@ -421,6 +452,7 @@ private fun LoadedInlineImage(
 ) {
     val context = LocalContext.current
     var showMenu by remember { mutableStateOf(false) }
+    val reducedMotion = rememberReducedMotion()
     val unknownSizeLabel = stringResource(R.string.embedded_media_unknown_size)
     val imageMetadata = remember(item.mimeType, imageData) {
         buildImageMetadataText(item.mimeType, imageData.bytes, unknownSizeLabel)
@@ -438,6 +470,8 @@ private fun LoadedInlineImage(
                         shape = RoundedCornerShape(8.dp)
                     )
                     .combinedClickable(
+                        onClickLabel = stringResource(R.string.embedded_media_hide_image),
+                        onLongClickLabel = "More options",
                         onClick = { onCollapseMedia(item.id) },
                         onLongClick = { showMenu = true }
                     )
@@ -445,7 +479,7 @@ private fun LoadedInlineImage(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(imageData.bytes)
-                        .crossfade(true)
+                        .crossfade(!reducedMotion)
                         .build(),
                     contentDescription = stringResource(
                         R.string.embedded_media_image_content_description,
@@ -578,9 +612,14 @@ private fun LoadedAudioMediaCard(
                     color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
                     shape = RoundedCornerShape(8.dp)
                 )
+                // onClick is a required combinedClickable parameter in this
+                // Compose version, so the no-op lambda stays; with no
+                // onClickLabel it announces no click action. Only the real
+                // long-click (context menu) is labelled.
                 .combinedClickable(
-                    onClick = { },
-                    onLongClick = { showMenu = true }
+                    onLongClickLabel = "More options",
+                    onLongClick = { showMenu = true },
+                    onClick = { }
                 )
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -628,9 +667,9 @@ private fun LoadedAudioMediaCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        SeekBackButton(player, modifier = Modifier.size(36.dp))
-                        PlayPauseButton(player, modifier = Modifier.size(40.dp))
-                        SeekForwardButton(player, modifier = Modifier.size(36.dp))
+                        SeekBackButton(player, modifier = Modifier.size(48.dp))
+                        PlayPauseButton(player, modifier = Modifier.size(48.dp))
+                        SeekForwardButton(player, modifier = Modifier.size(48.dp))
                         PlayerPositionDurationText(
                             snapshot = snapshot,
                             modifier = Modifier.weight(1f),
@@ -643,10 +682,18 @@ private fun LoadedAudioMediaCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        IconButton(onClick = { onPlayMedia(item.id) }) {
+                        IconButton(
+                            onClick = { onPlayMedia(item.id) },
+                            modifier = Modifier.size(48.dp)
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.PlayCircle,
-                                contentDescription = stringResource(R.string.embedded_media_action_load_audio),
+                                // This card is only shown once the audio is
+                                // loaded, and the tap switches playback to it,
+                                // so describe it as play — not load. Hardcoded
+                                // like LinkContent's a11y labels; strings.xml
+                                // has no play-audio entry.
+                                contentDescription = "Play audio",
                                 modifier = Modifier.size(40.dp),
                                 tint = styles.linkIconColor
                             )
@@ -722,9 +769,14 @@ private fun LoadedVideoMediaCard(
                     color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
                     shape = RoundedCornerShape(8.dp)
                 )
+                // onClick is a required combinedClickable parameter in this
+                // Compose version, so the no-op lambda stays; with no
+                // onClickLabel it announces no click action. Only the real
+                // long-click (context menu) is labelled.
                 .combinedClickable(
-                    onClick = { },
-                    onLongClick = { showMenu = true }
+                    onLongClickLabel = "More options",
+                    onLongClick = { showMenu = true },
+                    onClick = { }
                 ),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
@@ -758,7 +810,10 @@ private fun LoadedVideoMediaCard(
                     }
                     // Fullscreen button
                     if (player != null) {
-                        IconButton(onClick = { onFullscreen(player) }) {
+                        IconButton(
+                            onClick = { onFullscreen(player) },
+                            modifier = Modifier.size(48.dp)
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.Fullscreen,
                                 contentDescription = stringResource(R.string.embedded_media_fullscreen),
@@ -840,7 +895,7 @@ private fun VideoSurface(player: Player?, onPlayMedia: () -> Unit) {
                 .aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
                 .background(MaterialTheme.colorScheme.scrim)
-                .clickable { onPlayMedia() },
+                .clickable(onClickLabel = "Load video") { onPlayMedia() },
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -868,7 +923,7 @@ private fun VideoControls(player: Player, contentColor: Color) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            PlayPauseButton(player, modifier = Modifier.size(40.dp))
+            PlayPauseButton(player, modifier = Modifier.size(48.dp))
             PlayerPositionDurationText(
                 snapshot = snapshot,
                 modifier = Modifier.weight(1f),
@@ -963,7 +1018,9 @@ private fun PlayerProgressSlider(
             }
             isSeeking = false
         },
-        modifier = modifier.height(24.dp)
+        modifier = modifier
+            .height(24.dp)
+            .semantics { contentDescription = "Seek" }
     )
 }
 
@@ -1033,6 +1090,11 @@ private fun LoadedBinaryMediaCard(
                     shape = RoundedCornerShape(8.dp)
                 )
                 .combinedClickable(
+                    onClickLabel = stringResource(
+                        R.string.embedded_media_hide_media,
+                        mediaLabel.lowercase(Locale.getDefault())
+                    ),
+                    onLongClickLabel = "More options",
                     onClick = { onCollapseMedia(item.id) },
                     onLongClick = { showMenu = true }
                 )
@@ -1105,7 +1167,7 @@ private fun ErrorMediaCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onRetryClick)
+            .clickable(onClickLabel = "Retry", onClick = onRetryClick)
             .border(
                 width = 1.dp,
                 color = MaterialTheme.colorScheme.error.copy(alpha = 0.5f),

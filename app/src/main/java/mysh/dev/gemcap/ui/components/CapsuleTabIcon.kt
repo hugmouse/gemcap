@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 
@@ -28,7 +29,8 @@ internal fun CapsuleTabIcon(icon: String?, color: Color) {
                 style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Default),
                 color = color,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                modifier = Modifier.clearAndSetSemantics { }
             )
         } else {
             Icon(

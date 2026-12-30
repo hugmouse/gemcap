@@ -1,6 +1,19 @@
 package mysh.dev.gemcap.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import kotlinx.collections.immutable.ImmutableList
 import mysh.dev.gemcap.domain.Bookmark
 import mysh.dev.gemcap.domain.HistoryEntry
@@ -42,22 +55,26 @@ fun DialogOrchestrator(
 ) {
     // Bookmarks screen
     if (panelState.showBookmarks) {
-        BookmarksScreen(
-            bookmarks = bookmarks,
-            onBookmarkClick = { callbacks.onBookmarkClick(it) },
-            onBookmarkDelete = { callbacks.onBookmarkDelete(it) },
-            onDismiss = { callbacks.onDismissBookmarks() }
-        )
+        CappedPanel {
+            BookmarksScreen(
+                bookmarks = bookmarks,
+                onBookmarkClick = { callbacks.onBookmarkClick(it) },
+                onBookmarkDelete = { callbacks.onBookmarkDelete(it) },
+                onDismiss = { callbacks.onDismissBookmarks() }
+            )
+        }
     }
 
     // History screen
     if (panelState.showHistory) {
-        HistoryScreen(
-            history = history,
-            onHistoryClick = { callbacks.onHistoryClick(it) },
-            onClearHistory = { callbacks.onClearHistory() },
-            onDismiss = { callbacks.onDismissHistory() }
-        )
+        CappedPanel {
+            HistoryScreen(
+                history = history,
+                onHistoryClick = { callbacks.onHistoryClick(it) },
+                onClearHistory = { callbacks.onClearHistory() },
+                onDismiss = { callbacks.onDismissHistory() }
+            )
+        }
     }
 
     // Input prompt dialog (for status 10/11 responses)
@@ -80,23 +97,25 @@ fun DialogOrchestrator(
 
     // Certificate management screen
     if (panelState.showCertificateManagement) {
-        CertificateManagementScreen(
-            certificates = certificateState.clientCertificates,
-            onCertificateClick = { callbacks.onShowCertificateDetails(it) },
-            onGenerateClick = { callbacks.onShowCertificateGenerationDialog() },
-            onImportClick = { callbacks.onShowIdentityImport() },
-            onToggleActive = { alias, active ->
-                callbacks.onToggleCertificateActive(alias, active)
-            },
-            onDelete = { callbacks.onDeleteCertificate(it) },
-            onExport = { certificate, targetUri ->
-                callbacks.onExportIdentity(certificate, targetUri)
-            },
-            onDismiss = { callbacks.onDismissCertificates() },
-            currentHost = currentHost,
-            currentPath = currentPath,
-            onUseOnClick = { callbacks.onShowIdentityUsageDialog(it) }
-        )
+        CappedPanel {
+            CertificateManagementScreen(
+                certificates = certificateState.clientCertificates,
+                onCertificateClick = { callbacks.onShowCertificateDetails(it) },
+                onGenerateClick = { callbacks.onShowCertificateGenerationDialog() },
+                onImportClick = { callbacks.onShowIdentityImport() },
+                onToggleActive = { alias, active ->
+                    callbacks.onToggleCertificateActive(alias, active)
+                },
+                onDelete = { callbacks.onDeleteCertificate(it) },
+                onExport = { certificate, targetUri ->
+                    callbacks.onExportIdentity(certificate, targetUri)
+                },
+                onDismiss = { callbacks.onDismissCertificates() },
+                currentHost = currentHost,
+                currentPath = currentPath,
+                onUseOnClick = { callbacks.onShowIdentityUsageDialog(it) }
+            )
+        }
     }
 
     // Identity import dialog
@@ -180,19 +199,53 @@ fun DialogOrchestrator(
 
     // Settings screen
     if (panelState.showSettings) {
-        SettingsScreen(
-            themeMode = settingsState.themeMode,
-            fontSize = settingsState.fontSize,
-            searchEngine = settingsState.searchEngine,
-            homePage = settingsState.homePage,
-            currentPageUrl = currentPageUrl,
-            onThemeModeChange = { callbacks.onThemeModeChange(it) },
-            onFontSizeChange = { callbacks.onFontSizeChange(it) },
-            onSearchEngineChange = { callbacks.onSearchEngineChange(it) },
-            onHomePageChange = { callbacks.onHomePageChange(it) },
-            developerMode = settingsState.developerMode,
-            onDeveloperModeChange = { callbacks.onDeveloperModeChange(it) },
-            onDismiss = { callbacks.onDismissSettings() }
-        )
+        CappedPanel {
+            SettingsScreen(
+                themeMode = settingsState.themeMode,
+                fontSize = settingsState.fontSize,
+                searchEngine = settingsState.searchEngine,
+                homePage = settingsState.homePage,
+                currentPageUrl = currentPageUrl,
+                onThemeModeChange = { callbacks.onThemeModeChange(it) },
+                onFontSizeChange = { callbacks.onFontSizeChange(it) },
+                onSearchEngineChange = { callbacks.onSearchEngineChange(it) },
+                onHomePageChange = { callbacks.onHomePageChange(it) },
+                developerMode = settingsState.developerMode,
+                onDeveloperModeChange = { callbacks.onDeveloperModeChange(it) },
+                onDismiss = { callbacks.onDismissSettings() }
+            )
+        }
+    }
+}
+
+/**
+ * Caps full-screen panels at 680dp wide (centered) so they do not stretch
+ * edge-to-edge on tablets. Dialogs/bottom sheets are intentionally not
+ * wrapped here: they manage their own window sizing.
+ */
+@Composable
+private fun CappedPanel(content: @Composable () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            // Full-bleed opaque page: background matches the panels' own roots
+            // (no seam), and touch consumption so taps on the side gutters
+            // (beyond the 680dp cap) do not fall through to the page behind;
+            // children on top still receive their touches normally.
+            .background(MaterialTheme.colorScheme.background)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { },
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth()
+                .fillMaxHeight()
+        ) {
+            content()
+        }
     }
 }

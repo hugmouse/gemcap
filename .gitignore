@@ -154,5 +154,5 @@ hs_err_pid*
 *.apk
 *.aab
 
-# Release signing secrets (local only, never commit)
+# Release signing secrets
 keystore.properties

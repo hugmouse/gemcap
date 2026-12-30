@@ -1,19 +1,23 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    API 31+ backup / device-transfer rules. Pre-API 31 uses
+    backup_rules.xml instead; keep the two files in sync.
+
+    Everything is backed up / transferred by default EXCEPT the encrypted
+    identity files in filesDir/identities/ (see EncryptedIdentityStorage).
+    Those files are encrypted with an AndroidKeyStore master key that is
+    never backed up or transferred, so a restored copy would show up in the
+    UI but could never be decrypted on the new device. Excluding them fails
+    cleanly instead: metadata for identities whose files are missing is
+    pruned on load. History, bookmarks and settings are fine to restore.
+    See https://developer.android.com/about/versions/12/backup-restore#xml-changes
+    for details.
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="identities/" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="identities/" />
     </device-transfer>
-    -->
 </data-extraction-rules>

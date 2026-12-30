@@ -11,14 +11,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-enum class LogLevel(val label: String, val color: Color) {
-    VERBOSE("V", ConsoleColors.muted),
-    DEBUG("D", ConsoleColors.accent),
-    INFO("I", ConsoleColors.info),
-    WARN("W", ConsoleColors.warning),
-    ERROR("E", ConsoleColors.error)
+enum class LogLevel(val label: String, val color: Color, val fullName: String) {
+    VERBOSE("V", ConsoleColors.muted, "Verbose"),
+    DEBUG("D", ConsoleColors.accent, "Debug"),
+    INFO("I", ConsoleColors.info, "Info"),
+    WARN("W", ConsoleColors.warning, "Warning"),
+    ERROR("E", ConsoleColors.error, "Error")
 }
 
 @Composable
@@ -35,6 +37,9 @@ fun LogcatFilterBar(
     ) {
         LogLevel.entries.forEach { level ->
             FilterChip(
+                modifier = Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = level.fullName
+                },
                 selected = level in enabledLevels,
                 onClick = { onToggleLevel(level) },
                 label = { Text(level.label) },

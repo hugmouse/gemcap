@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -168,7 +169,13 @@ class CertificateManager(
 
         scope.launch {
             try {
-                val newCert = certGenerator.generateCertificate(params)
+                // RSA keypair generation, certificate creation and the
+                // encrypted-file store in generateCertificate are blocking
+                // CPU/IO work; the injected scope is the Main/viewModel
+                // scope, so run them on Default and resume on Main after.
+                val newCert = withContext(Dispatchers.Default) {
+                    certGenerator.generateCertificate(params)
+                }
                 refresh()
 
                 // If we were in a cert-required flow, auto-select the new cert,
@@ -187,13 +194,18 @@ class CertificateManager(
                         )
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("CertificateManager", "Failed to generate identity", e)
                 onError(
                     GeminiError(
                         statusCode = 0,
-                        // Constant message: raw exception text must not reach the UI
-                        // (it is already logged above); keep the tab informed only.
+                        // Constant generic message only: never interpolate
+                        // the exception's message or a stack string here, so
+                        // raw exception text cannot reach the UI (details stay in the log
+                        // above, mirroring the load-error sanitization in
+                        // BrowserViewModel).
                         message = "Failed to generate identity",
                         isTemporary = false,
                         canRetry = false
