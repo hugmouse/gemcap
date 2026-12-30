@@ -1,6 +1,7 @@
 package mysh.dev.gemcap.domain
 
 import java.net.URI
+import java.text.BreakIterator
 import java.util.Locale
 
 object GeminiParser {
@@ -39,12 +40,15 @@ object GeminiParser {
     )
 
     fun parse(text: String, baseUrl: String? = null): List<GeminiContent> {
-        val lines = text.lines()
+        // Strip exactly one leading UTF-8 BOM so it cannot turn the first
+        // line (often the level-1 heading / page title) into plain text.
+        val lines = text.removePrefix("\uFEFF").lines()
         val content = mutableListOf<GeminiContent>()
         var idCounter = 0
         var inPreformatted = false
         var preformattedAlt = ""
         val preformattedBlock = StringBuilder()
+        var preformattedLineCount = 0
 
         for (line in lines) {
             if (inPreformatted) {
@@ -59,12 +63,16 @@ object GeminiParser {
                     )
                     inPreformatted = false
                     preformattedBlock.clear()
+                    preformattedLineCount = 0
                     preformattedAlt = ""
                 } else {
-                    if (preformattedBlock.isNotEmpty()) {
+                    // Line-presence, not builder length: leading blank
+                    // lines leave the builder empty but must be kept.
+                    if (preformattedLineCount > 0) {
                         preformattedBlock.append("\n")
                     }
                     preformattedBlock.append(line)
+                    preformattedLineCount++
                 }
                 continue
             }
@@ -186,8 +194,9 @@ object GeminiParser {
             }
         }
 
-        // If we end while still in preformatted, add what we have
-        if (inPreformatted && preformattedBlock.isNotEmpty()) {
+        // If we end while still in preformatted, add what we have (a block
+        // of only blank lines counts too: line count, not builder length).
+        if (inPreformatted && preformattedLineCount > 0) {
             content.add(
                 GeminiContent.Preformatted(
                     id = idCounter,
@@ -371,19 +380,56 @@ object GeminiParser {
         if (text.isEmpty()) return null
 
         val first = text.codePointAt(0)
-        var end = Character.charCount(first)
 
-        if (isRegionalIndicatorLetter(first) && text.length > end) {
-            val second = text.codePointAt(end)
-            if (isRegionalIndicatorLetter(second)) {
-                end += Character.charCount(second)
+        // First full grapheme cluster, so ZWJ emoji sequences (and skin
+        // tones, keycaps, tag sequences) are taken whole instead of
+        // leaving joiners/modifiers in the label. Regional-indicator
+        // pairs (flags) are a single grapheme cluster under UAX #29.
+        val iterator = BreakIterator.getCharacterInstance(Locale.ROOT)
+        iterator.setText(text)
+        val firstBoundary = iterator.first()
+        var end = iterator.next()
+
+        if (end == BreakIterator.DONE || end <= firstBoundary || end > text.length) {
+            // Fallback to the previous single-code-point logic if the
+            // platform iterator cannot bound the first cluster.
+            end = Character.charCount(first)
+            if (isRegionalIndicatorLetter(first) && text.length > end) {
+                val second = text.codePointAt(end)
+                if (isRegionalIndicatorLetter(second)) {
+                    end += Character.charCount(second)
+                }
+            }
+            if (text.length > end && text.codePointAt(end) == 0xFE0F) {
+                end += Character.charCount(0xFE0F)
             }
         }
 
-        if (text.length > end) {
-            val variationSelector = text.codePointAt(end)
-            if (variationSelector == 0xFE0F) {
-                end += Character.charCount(variationSelector)
+        // Defensive extension for platforms whose character iterator
+        // splits a grapheme the rules above keep together: a lone
+        // regional indicator takes its pair, ZWJ-joined code points are
+        // kept whole, and trailing extenders (variation selectors, skin
+        // tones, keycap/tag marks, combining marks) stay with the base.
+        // No-ops where BreakIterator already returned the full cluster.
+        if (isRegionalIndicatorLetter(first) &&
+            end == Character.charCount(first) && text.length > end &&
+            isRegionalIndicatorLetter(text.codePointAt(end))
+        ) {
+            end += Character.charCount(text.codePointAt(end))
+        }
+        while (end < text.length) {
+            val codePoint = text.codePointAt(end)
+            when {
+                codePoint == 0x200D -> {
+                    end += Character.charCount(codePoint)
+                    if (end < text.length) {
+                        end += Character.charCount(text.codePointAt(end))
+                    }
+                }
+                isGraphemeExtender(codePoint) -> {
+                    end += Character.charCount(codePoint)
+                }
+                else -> break
             }
         }
 
@@ -391,6 +437,15 @@ object GeminiParser {
             icon = text.substring(0, end),
             endIndex = end
         )
+    }
+
+    private fun isGraphemeExtender(codePoint: Int): Boolean {
+        return codePoint == 0xFE0F || codePoint == 0xFE0E ||
+                codePoint in 0x1F3FB..0x1F3FF ||
+                codePoint == 0x20E3 ||
+                codePoint in 0xE0020..0xE007F ||
+                Character.getType(codePoint).toInt() == Character.NON_SPACING_MARK.toInt() ||
+                Character.getType(codePoint).toInt() == Character.ENCLOSING_MARK.toInt()
     }
 
     private fun isRegionalIndicatorLetter(codePoint: Int): Boolean {

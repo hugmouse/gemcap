@@ -682,7 +682,12 @@ class GeminiClient(
         val statusString = if (spaceIndex != -1) headerLine.substring(0, spaceIndex) else headerLine
         val meta = if (spaceIndex != -1) headerLine.substring(spaceIndex + 1) else ""
 
-        val status = statusString.toIntOrNull() ?: throw Exception("Non-numeric status code")
+        // Gemini status is exactly two ASCII decimal digits; "020" must not
+        // be accepted as 20 (toIntOrNull would also accept a sign).
+        if (statusString.length != 2 || statusString.any { it !in '0'..'9' }) {
+            throw Exception("Invalid response: status code must be exactly two digits")
+        }
+        val status = statusString.toInt()
 
         return ParsedHeader(status, meta)
     }

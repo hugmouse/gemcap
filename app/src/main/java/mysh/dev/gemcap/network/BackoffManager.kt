@@ -32,7 +32,14 @@ class BackoffManager {
         val retryCount = (existingState?.retryCount ?: 0) + 1
 
         val serverSuggestedDelay = parseServerDelay(serverMeta)
-        val delaySeconds = serverSuggestedDelay ?: calculateExponentialDelay(retryCount)
+        // A numeric server delay is a floor, not a replacement: repeated
+        // 44s back off exponentially even when the server keeps suggesting
+        // the same small delay, while a larger server delay still wins.
+        val delaySeconds = if (serverSuggestedDelay != null) {
+            maxOf(serverSuggestedDelay, calculateExponentialDelay(retryCount))
+        } else {
+            calculateExponentialDelay(retryCount)
+        }
         val retryAtMillis = System.currentTimeMillis() + (delaySeconds * 1000L)
 
         val state = BackoffState(
