@@ -1,7 +1,16 @@
 package mysh.dev.gemcap.util
 
 import android.util.Log
+import org.bouncycastle.asn1.ASN1OctetString
+import org.bouncycastle.asn1.ASN1ObjectIdentifier
+import org.bouncycastle.asn1.ASN1Sequence
+import org.bouncycastle.asn1.ASN1TaggedObject
+import org.bouncycastle.asn1.DERNull
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo
+import org.bouncycastle.asn1.pkcs.RSAPrivateKeyStructure
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier
+import org.bouncycastle.asn1.x9.X9ObjectIdentifiers
 import org.bouncycastle.cert.X509CertificateHolder
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.jce.provider.BouncyCastleProvider
@@ -44,6 +53,7 @@ object PemUtils {
             var certificate: X509Certificate? = null
             var privateKey: PrivateKey? = null
             var hasEncryptedPrivateKey = false
+            var pendingSec1: PrivateKeyInfo? = null
 
             PEMParser(StringReader(pemData)).use { parser ->
                 while (true) {
@@ -54,7 +64,21 @@ object PemUtils {
                         }
 
                         is PEMKeyPair -> {
-                            privateKey = keyConverter().getKeyPair(parsed).private
+                            // Traditional SEC1/PKCS#1 keys parse as PEMKeyPair
+                            // with no public-key info; getKeyPair() throws on
+                            // those, so convert the private structure directly.
+                            // A param-less SEC1 EC key (no [0] curve) can only
+                            // be resolved via the certificate's curve — defer
+                            // it until after the loop when the cert is known.
+                            if (parsed.publicKeyInfo != null) {
+                                privateKey = keyConverter().getKeyPair(parsed).private
+                            } else if (privateKey == null) {
+                                try {
+                                    privateKey = privateKeyFromSec1(parsed.privateKeyInfo)
+                                } catch (e: Exception) {
+                                    pendingSec1 = parsed.privateKeyInfo
+                                }
+                            }
                         }
 
                         is PrivateKeyInfo -> {
@@ -76,6 +100,14 @@ object PemUtils {
                         }
                     }
                 }
+            }
+
+            if (privateKey == null && pendingSec1 != null && certificate != null) {
+                val certCurveOid = org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
+                    .getInstance(certificate.publicKey.encoded)
+                    .algorithm
+                    .parameters as? ASN1ObjectIdentifier
+                runCatching { privateKey = privateKeyFromSec1(pendingSec1, certCurveOid) }
             }
 
             when {
@@ -133,18 +165,27 @@ object PemUtils {
             candidates += listOf("SHA256withRSA", "SHA256withECDSA", "Ed25519", "SHA256withDSA")
         }
         val challenge = "gemcap-identity-key-match-v1".toByteArray(Charsets.UTF_8)
+        // Try the default provider and explicit BouncyCastle: BC-decoded
+        // keys (BCECPrivateKey & co.) are not always accepted by other
+        // providers (e.g. SunEC on a desktop JVM), while BC accepts both
+        // its own and standard keys; Android's default is BC-backed.
+        val providers = listOf(null, provider)
         for (algorithm in candidates) {
-            try {
-                val signer = Signature.getInstance(algorithm)
-                signer.initSign(privateKey)
-                signer.update(challenge)
-                val signature = signer.sign()
-                val verifier = Signature.getInstance(algorithm)
-                verifier.initVerify(publicKey)
-                verifier.update(challenge)
-                if (verifier.verify(signature)) return true
-            } catch (e: Exception) {
-                // Wrong candidate for this key type; try the next.
+            for (p in providers) {
+                try {
+                    val signer = if (p == null) Signature.getInstance(algorithm)
+                    else Signature.getInstance(algorithm, p)
+                    signer.initSign(privateKey)
+                    signer.update(challenge)
+                    val signature = signer.sign()
+                    val verifier = if (p == null) Signature.getInstance(algorithm)
+                    else Signature.getInstance(algorithm, p)
+                    verifier.initVerify(publicKey)
+                    verifier.update(challenge)
+                    if (verifier.verify(signature)) return true
+                } catch (e: Exception) {
+                    // Wrong candidate/provider for this key type; try the next.
+                }
             }
         }
         return false
@@ -161,11 +202,16 @@ object PemUtils {
             writer.toString().trimEnd() + "\n"
         }
 
-        val privateKeyPem = StringWriter().use { writer ->
-            JcaPEMWriter(writer).use { pemWriter ->
-                pemWriter.writeObject(privateKey)
-            }
-            writer.toString().trimEnd() + "\n"
+        // Write PKCS#8 manually: JcaPEMWriter special-cases EC keys to
+        // SEC1 and can drop the curve parameters entirely, producing
+        // files whose curve is unrecoverable without the certificate.
+        val privateKeyPem = buildString {
+            append("-----BEGIN PRIVATE KEY-----\n")
+            append(
+                java.util.Base64.getMimeEncoder(64, byteArrayOf('\n'.code.toByte()))
+                    .encodeToString(privateKey.encoded)
+            )
+            append("\n-----END PRIVATE KEY-----\n")
         }
 
         return PemEncoding(
@@ -181,6 +227,46 @@ object PemUtils {
             append(encoding.privateKeyPem.trimEnd())
             append('\n')
         }
+    }
+
+    /**
+     * Convert a traditional-format key (SEC1 EC or PKCS#1 RSA, as found in
+     * a PEMKeyPair without public info) to a PrivateKey. The parser hands
+     * us a PrivateKeyInfo whose octet string wraps the SEC1/PKCS#1
+     * structure; EC conversions done by BC's converter directly fail when
+     * the SEC1 carries no [0] parameters, so rebuild a well-formed
+     * PKCS#8 (curve OID from the SEC1 [0] element or the outer algId).
+     * Throws on unrecognized structures (caught by parseIdentity).
+     */
+    private fun privateKeyFromSec1(
+        info: PrivateKeyInfo,
+        fallbackCurveOid: ASN1ObjectIdentifier? = null
+    ): PrivateKey {
+        val innerBytes = ASN1OctetString.getInstance(info.privateKey).octets
+        val seq = ASN1Sequence.getInstance(innerBytes)
+        if (seq.size() >= 2 && seq.getObjectAt(1) is ASN1OctetString) {
+            // ECPrivateKey: version, privateKey OCTET STRING, [0] parameters, [1] public
+            var curveOid: ASN1ObjectIdentifier? =
+                info.privateKeyAlgorithm.parameters as? ASN1ObjectIdentifier ?: fallbackCurveOid
+            for (i in 2 until seq.size()) {
+                val el = seq.getObjectAt(i)
+                if (el is ASN1TaggedObject && el.tagNo == 0) {
+                    curveOid = ASN1ObjectIdentifier.getInstance(el.explicitBaseObject)
+                }
+            }
+            require(curveOid != null) { "EC key without curve parameters" }
+            val pkcs8 = PrivateKeyInfo(
+                AlgorithmIdentifier(X9ObjectIdentifiers.id_ecPublicKey, curveOid),
+                ASN1Sequence.getInstance(innerBytes)
+            )
+            return keyConverter().getPrivateKey(pkcs8)
+        }
+        val rsa = RSAPrivateKeyStructure.getInstance(innerBytes)
+        val pkcs8 = PrivateKeyInfo(
+            AlgorithmIdentifier(PKCSObjectIdentifiers.rsaEncryption, DERNull.INSTANCE),
+            rsa.encoded
+        )
+        return keyConverter().getPrivateKey(pkcs8)
     }
 
     private fun decryptPemKeyPair(
