@@ -91,7 +91,11 @@ object PemUtils {
 
                 else -> PemParseResult.Success(certificate = certificate, privateKey = privateKey)
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Throwable, not just Exception: a provider missing a native
+            // key-parse routine surfaces as LinkageError (e.g. Conscrypt
+            // EVP_parse_private_key on runtimes without it) and must fail
+            // this import, not crash the app.
             Log.w(
                 TAG,
                 "PEM parse failed (hasPassphrase=${normalizedPassphrase != null})",
@@ -114,26 +118,36 @@ object PemUtils {
      * already reports the mismatch without logging key material.
      */
     internal fun keyMatchesPublicKey(publicKey: PublicKey, privateKey: PrivateKey): Boolean {
-        val signatureAlgorithm = when (privateKey.algorithm.uppercase()) {
-            "RSA" -> "SHA256withRSA"
-            "EC" -> "SHA256withECDSA"
-            "EDDSA", "ED25519" -> "Ed25519"
-            "DSA" -> "SHA256withDSA"
-            else -> return false
+        // Key algorithm names vary by provider (BouncyCastle reports EC
+        // private keys as "ECDSA", JDK as "EC"); try every algorithm the
+        // two keys hint at, and all standard ones if they hint at none.
+        val hints = listOf(privateKey.algorithm, publicKey.algorithm)
+            .map { it.uppercase() }
+            .toSet()
+        val candidates = mutableListOf<String>()
+        if (hints.contains("RSA")) candidates += "SHA256withRSA"
+        if (hints.any { it == "EC" || it == "ECDSA" }) candidates += "SHA256withECDSA"
+        if (hints.any { it == "EDDSA" || it == "ED25519" }) candidates += "Ed25519"
+        if (hints.contains("DSA")) candidates += "SHA256withDSA"
+        if (candidates.isEmpty()) {
+            candidates += listOf("SHA256withRSA", "SHA256withECDSA", "Ed25519", "SHA256withDSA")
         }
-        return try {
-            val challenge = "gemcap-identity-key-match-v1".toByteArray(Charsets.UTF_8)
-            val signer = Signature.getInstance(signatureAlgorithm)
-            signer.initSign(privateKey)
-            signer.update(challenge)
-            val signature = signer.sign()
-            val verifier = Signature.getInstance(signatureAlgorithm)
-            verifier.initVerify(publicKey)
-            verifier.update(challenge)
-            verifier.verify(signature)
-        } catch (e: Exception) {
-            false
+        val challenge = "gemcap-identity-key-match-v1".toByteArray(Charsets.UTF_8)
+        for (algorithm in candidates) {
+            try {
+                val signer = Signature.getInstance(algorithm)
+                signer.initSign(privateKey)
+                signer.update(challenge)
+                val signature = signer.sign()
+                val verifier = Signature.getInstance(algorithm)
+                verifier.initVerify(publicKey)
+                verifier.update(challenge)
+                if (verifier.verify(signature)) return true
+            } catch (e: Exception) {
+                // Wrong candidate for this key type; try the next.
+            }
         }
+        return false
     }
 
     fun encodeIdentity(
