@@ -38,7 +38,11 @@ fun ControlBar(
     modifier: Modifier = Modifier,
     // Increment to ask the address bar to focus with its text selected
     // (e.g. "Edit address" on the error page). 0 = no request.
-    addressFocusRequest: Int = 0
+    addressFocusRequest: Int = 0,
+    // Captures the active tab's preview before the compact "+" switches
+    // away to a new tab (see BrowserScreen). Trailing default keeps
+    // existing callers source-compatible.
+    onCaptureActiveTabPreview: () -> Unit = {}
 ) {
     val borderColor = MaterialTheme.colorScheme.surfaceVariant
 
@@ -101,7 +105,15 @@ fun ControlBar(
             }
 
             if (toolbarState.isCompactMode) {
-                IconButton(onClick = { callbacks.onNewTab() }, modifier = Modifier.size(48.dp)) {
+                IconButton(
+                    onClick = {
+                        // Capture the outgoing tab before switching away,
+                        // while it is still the displayed frame.
+                        onCaptureActiveTabPreview()
+                        callbacks.onNewTab()
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(Icons.Default.Add, contentDescription = "New Tab")
                 }
             } else {
@@ -146,7 +158,9 @@ fun ControlBar(
             onHistoryClick = { callbacks.onShowHistory() },
             onConsoleClick = { callbacks.onToggleConsole() },
             onSetAsHomePage = { callbacks.onSetAsHomePage() },
-            onSettingsClick = { callbacks.onShowSettings() }
+            onSettingsClick = { callbacks.onShowSettings() },
+            canGoForward = toolbarState.canGoForward,
+            onForward = { callbacks.onForward() }
         )
     }
 }

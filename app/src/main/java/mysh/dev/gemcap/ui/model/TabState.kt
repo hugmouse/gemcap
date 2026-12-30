@@ -280,14 +280,18 @@ class TabState(
     }
 
     fun updateDisplayedUrl(newUrl: String, serverCertInfo: ServerCertInfo? = null) {
-        // The displayed page changed, so any screenshot captured for the
-        // previous page is stale (a background tab that finished loading a
-        // new page must not keep showing the old page's thumbnail; it shows
-        // the "No preview" placeholder until recaptured while active).
-        // Same-URL updates (reload/cache reapply) keep the preview.
-        if (newUrl != displayedUrl) {
-            previewBitmap = null
-        }
+        // Every caller is a fresh page display completing a load (network
+        // success, local page, cache apply, or load error in
+        // BrowserViewModel, each once per completion, with content already
+        // replaced) — so any captured preview is stale even when the URL is
+        // unchanged (same-URL reload / cache reapply replaced the content).
+        // Clear unconditionally rather than only on URL change. A preview
+        // captured after this call (switcher-open or capture-on-switch-away
+        // in BrowserScreen, both while this page is displayed) is unaffected
+        // and survives until the next fresh display clears it; a background
+        // tab finishing a load shows "No preview" until recaptured while
+        // active.
+        previewBitmap = null
         displayedUrl = newUrl
         pageServerCertInfo = serverCertInfo
         // The displayed page belongs to the current visit; remembering which one
@@ -319,18 +323,54 @@ class TabState(
     }
 
     /**
-     * Retarget one visit to its post-redirect URL. A redirect chain is a single
-     * visit, so the entry created for the requested URL adopts the final URL
-     * instead of a second entry being appended for the destination.
+     * Retarget one visit to its post-redirect/submitted URL. A redirect chain
+     * is a single visit, so the entry created for the requested URL adopts the
+     * final URL instead of a second entry being appended for the destination.
+     *
+     * Duplicate coalescing (mirroring [replaceCurrentHistoryUrl]): if an
+     * adjacent visit already carries [newUrl], drop the retargeted visit
+     * instead of leaving the same URL twice in a row; the surviving neighbour
+     * keeps its own scroll/title (the dropped visit's were being reset by the
+     * retarget anyway). The forward neighbour wins when both neighbours match
+     * (same priority as [replaceCurrentHistoryUrl]); the predecessor is handled
+     * only when there is no forward duplicate. [historyIndex] follows the
+     * removal: before the current visit it shifts left, at the current visit it
+     * lands on the surviving neighbour, after the current visit it is unchanged.
      */
     fun replaceHistoryVisitUrl(visitId: String, newUrl: String) {
         synchronized(history) {
-            val visit = history.firstOrNull { it.id == visitId } ?: return
-            if (visit.url != newUrl) {
-                visit.url = newUrl
-                visit.scrollPosition = ScrollPosition()
-                visit.title = null
+            val index = history.indexOfFirst { it.id == visitId }
+            if (index < 0) return
+            val visit = history[index]
+            if (visit.url == newUrl) {
+                if (history.getOrNull(historyIndex)?.id == visitId) url = newUrl
+                return
             }
+            val wasCurrent = historyIndex == index
+            val wasDisplayed = displayedHistoryVisitId == visitId
+            val forward = history.getOrNull(index + 1)
+            if (forward != null && forward.url == newUrl) {
+                history.removeAt(index)
+                if (index < historyIndex) historyIndex--
+                // wasCurrent: historyIndex now points at the forward survivor.
+                if (wasDisplayed) displayedHistoryVisitId = forward.id
+                if (wasCurrent) url = newUrl
+                return
+            }
+            val predecessor = if (index > 0) history.getOrNull(index - 1) else null
+            if (predecessor != null && predecessor.url == newUrl) {
+                history.removeAt(index)
+                when {
+                    index < historyIndex -> historyIndex--
+                    wasCurrent -> historyIndex = index - 1
+                }
+                if (wasDisplayed) displayedHistoryVisitId = predecessor.id
+                if (wasCurrent) url = newUrl
+                return
+            }
+            visit.url = newUrl
+            visit.scrollPosition = ScrollPosition()
+            visit.title = null
             if (history.getOrNull(historyIndex)?.id == visitId) url = newUrl
         }
     }
@@ -345,16 +385,30 @@ class TabState(
             }
             if (current.url != newUrl) {
                 val forward = history.getOrNull(historyIndex + 1)
-                if (forward != null && forward.url == newUrl) {
-                    // The redirect landed on the forward entry's page: drop the
-                    // current entry so the same URL doesn't appear twice in a
-                    // row. The forward entry shifts into historyIndex and
-                    // becomes current (keeping its own scroll/title).
-                    history.removeAt(historyIndex)
+                val predecessor = if (historyIndex > 0) {
+                    history.getOrNull(historyIndex - 1)
                 } else {
-                    current.url = newUrl
-                    current.scrollPosition = ScrollPosition()
-                    current.title = null
+                    null
+                }
+                when {
+                    forward != null && forward.url == newUrl -> {
+                        // The redirect landed on the forward entry's page: drop the
+                        // current entry so the same URL doesn't appear twice in a
+                        // row. The forward entry shifts into historyIndex and
+                        // becomes current (keeping its own scroll/title).
+                        history.removeAt(historyIndex)
+                    }
+                    predecessor != null && predecessor.url == newUrl -> {
+                        // Symmetric predecessor case: drop the current entry and
+                        // make the previous entry (same URL) current again.
+                        history.removeAt(historyIndex)
+                        historyIndex--
+                    }
+                    else -> {
+                        current.url = newUrl
+                        current.scrollPosition = ScrollPosition()
+                        current.title = null
+                    }
                 }
             }
             url = newUrl
@@ -390,6 +444,65 @@ class TabState(
         synchronized(history) {
             val index = history.indexOfFirst { it.id == visitId }
             if (index < 0) return false
+            historyIndex = index
+            url = history[index].url
+            return true
+        }
+    }
+
+    /**
+     * Copies of the forward visits after the current visit, in order. Capture
+     * BEFORE [addToHistory] truncates them: a fresh navigation that ends in a
+     * prompt/certificate dialog cannot be un-truncated on cancel, so the
+     * caller keeps this snapshot and restores it via
+     * [restoreForwardStackAfterVisit] if the user cancels. Copies share URLs
+     * (already-public history entries; sensitive loads only ever store their
+     * masked public target in a visit) and keep ids/scroll/title so restored
+     * visits behave exactly as the truncated ones did.
+     */
+    fun snapshotForwardStack(): List<HistoryVisit> = synchronized(history) {
+        if (historyIndex < 0 || historyIndex >= history.lastIndex) {
+            emptyList()
+        } else {
+            history.subList(historyIndex + 1, history.size).map { visit ->
+                HistoryVisit(
+                    id = visit.id,
+                    url = visit.url,
+                    scrollPosition = visit.scrollPosition,
+                    title = visit.title
+                )
+            }
+        }
+    }
+
+    /**
+     * Restore [visits] (from [snapshotForwardStack]) as the forward entries
+     * after [afterVisitId]: entries after that visit are dropped, restored
+     * copies are appended after it, and the index points at that visit. The
+     * caller (prompt-cancel restore) only invokes this when no intervening
+     * navigation in this tab can have created legitimate entries after the
+     * displayed visit, so dropping whatever followed it here is the cancelled
+     * phantom's removal, already done by the caller.
+     */
+    fun restoreForwardStackAfterVisit(
+        afterVisitId: String?,
+        visits: List<HistoryVisit>
+    ): Boolean {
+        if (afterVisitId == null || visits.isEmpty()) return false
+        synchronized(history) {
+            val index = history.indexOfFirst { it.id == afterVisitId }
+            if (index < 0) return false
+            history.subList(index + 1, history.size).clear()
+            history.addAll(
+                visits.filter { it.url.isNotBlank() }.map { visit ->
+                    HistoryVisit(
+                        id = visit.id,
+                        url = visit.url,
+                        scrollPosition = visit.scrollPosition,
+                        title = visit.title
+                    )
+                }
+            )
             historyIndex = index
             url = history[index].url
             return true

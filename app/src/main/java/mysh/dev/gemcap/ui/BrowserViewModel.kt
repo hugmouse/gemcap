@@ -83,6 +83,7 @@ import mysh.dev.gemcap.ui.model.PanelState
 import mysh.dev.gemcap.ui.model.SearchState
 import mysh.dev.gemcap.ui.model.SettingsState
 import mysh.dev.gemcap.ui.model.HistoryAddition
+import mysh.dev.gemcap.ui.model.HistoryVisit
 import mysh.dev.gemcap.ui.model.TabState
 import mysh.dev.gemcap.ui.model.pageTitleFromUrl
 import mysh.dev.gemcap.R
@@ -172,15 +173,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         backoffManager = backoffManager,
         scope = viewModelScope,
         // Retry the tab that originated the backoff; if it was closed (or a
-        // newer load superseded it) resolveOriginTab drops the retry.
-        onBackoffExpired = { _, originTabId, generation ->
+        // newer load superseded it) resolveOriginTab drops the retry. The
+        // retry resumes the original load's history visit (historyAddition),
+        // like a cert/input resume, so a re-prompt after the retry keeps the
+        // original created-flag instead of leaving a phantom forward visit
+        // on cancel, and a success retargets that one visit on redirect.
+        onBackoffExpired = { url, originTabId, generation,
+                             historyVisitId, historyCreated, resumeAddToHistory ->
             val tab = resolveOriginTab(originTabId, generation)
             if (tab != null) {
+                tab.updateUrl(url)
                 loadPageRequest(
-                    addToHistory = false,
+                    addToHistory = resumeAddToHistory,
                     forceReload = true,
                     resetAddressDraft = false,
-                    tab = tab
+                    tab = tab,
+                    historyAddition = historyVisitId?.let {
+                        HistoryAddition(it, historyCreated)
+                    }
                 )
             }
         }
@@ -244,6 +254,55 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun currentLoadGeneration(tabId: String): Long = loadGenerations[tabId] ?: 0L
+
+    /**
+     * Forward entries truncated by a fresh navigation's eager addToHistory,
+     * kept so cancelling the resulting prompt/cert dialog can restore them
+     * after the displayed visit (see restoreDisplayedPageAfterPromptCancel).
+     * [generation] is the load generation that owns the snapshot;
+     * [promptVisitId] is the visit the owning dialog is waiting on, used to
+     * match resume loads (input/cert/backoff) that carry that visit.
+     *
+     * Lifecycle: captured into [pendingForwardSnapshots] at eager-add time
+     * (before truncation), promoted to [promptForwardSnapshots] only when
+     * that load ends in an input/cert/backoff dialog. Discarded on
+     * success/error/cert-warning, on cancel (after restore), on tab close,
+     * and on any other navigation. A resume load (submit / cert selection /
+     * backoff expiry) carrying [promptVisitId] consumes the active snapshot
+     * back into pending for its own generation, so a *chained* prompt can
+     * still restore on cancel and a successful resume discards it.
+     */
+    private data class ForwardStackSnapshot(
+        val generation: Long,
+        val promptVisitId: String?,
+        val visits: List<HistoryVisit>
+    )
+
+    private val pendingForwardSnapshots = mutableMapOf<String, ForwardStackSnapshot>()
+    private val promptForwardSnapshots = mutableMapOf<String, ForwardStackSnapshot>()
+
+    private fun discardForwardSnapshots(tabId: String) {
+        pendingForwardSnapshots.remove(tabId)
+        promptForwardSnapshots.remove(tabId)
+    }
+
+    private fun discardPendingForwardSnapshot(tabId: String, generation: Long) {
+        if (pendingForwardSnapshots[tabId]?.generation == generation) {
+            pendingForwardSnapshots.remove(tabId)
+        }
+    }
+
+    private fun promotePendingForwardSnapshot(
+        tabId: String,
+        generation: Long,
+        visitId: String?
+    ) {
+        val pending = pendingForwardSnapshots.remove(tabId) ?: return
+        if (pending.generation == generation && visitId != null) {
+            promptForwardSnapshots[tabId] =
+                pending.copy(generation = generation, promptVisitId = visitId)
+        }
+    }
 
     /**
      * Resolve the tab that originated a deferred request (input prompt,
@@ -422,6 +481,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         // Drop deferred requests bound to the closing tab so they can never
         // be delivered to another tab, and dismiss any dialog showing them.
         pendingInputRequests.remove(tabId)
+        discardForwardSnapshots(tabId)
         loadGenerations.remove(tabId)
         if (dialogManager.getInputPrompt()?.originTabId == tabId) {
             dialogManager.dismissInputPrompt()
@@ -508,7 +568,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         if (prompt.isSensitive) {
             tab.updateUrl(targetUrl)
-            loadPageRequest(forceReload = true, sensitiveUrl = newUrl, identity = identity, tab = tab)
+            // Pass the prompt's historyAddition like the non-sensitive branch:
+            // loadPageRequest suppresses retargeting while sensitiveUrl is set
+            // (and every sensitive result masks URLs to the public targetUrl),
+            // so the real submitted URL is never written to history, but the
+            // visit's created-flag survives into chained prompts/cert/backoff
+            // dialogs. Without it a cancelled chained prompt was treated as a
+            // pre-existing visit and left the fresh visit as a phantom forward
+            // entry. Submitting also consumes the forward-stack snapshot via
+            // the resume transfer in loadPageRequest.
+            loadPageRequest(
+                addToHistory = prompt.resumeAddToHistory,
+                forceReload = true,
+                sensitiveUrl = newUrl,
+                identity = identity,
+                tab = tab,
+                historyAddition = prompt.historyVisitId?.let {
+                    HistoryAddition(it, prompt.historyCreatedNewEntry)
+                }
+            )
         } else {
             tab.updateUrl(newUrl)
             // Resume the visit the originating load created (if any) so a
@@ -534,7 +612,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (prompt != null) {
             resolveOriginTab(prompt.originTabId, prompt.requestGeneration)?.let { tab ->
                 restoreDisplayedPageAfterPromptCancel(
-                    tab, prompt.historyVisitId, prompt.historyCreatedNewEntry, prompt.targetUrl
+                    tab, prompt.historyVisitId, prompt.historyCreatedNewEntry, prompt.targetUrl,
+                    prompt.requestGeneration
                 )
             }
         }
@@ -548,8 +627,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
      * - Fresh navigation eagerly created the current visit for the target:
      *   drop that phantom visit so Back/Forward from the displayed page behave
      *   sequentially and cannot re-fire the prompt (or resurrect it via a
-     *   persisted session). Forward entries the eager visit already truncated
-     *   at load start are gone either way and cannot be restored here.
+     *   persisted session). Forward entries the eager visit truncated at load
+     *   start are restored from the snapshot captured before that truncation
+     *   (see ForwardStackSnapshot), provided this prompt's generation still
+     *   owns the active snapshot and the prompt visit is still current.
      * - Back/forward-origin prompt used a pre-existing visit: keep that visit
      *   in the stack (Back/Forward can still reach and retry it), but move
      *   the current entry back to the displayed visit so Back/Forward continue
@@ -571,12 +652,34 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tab: TabState,
         historyVisitId: String?,
         historyCreatedNewEntry: Boolean,
-        promptUrl: String?
+        promptUrl: String?,
+        requestGeneration: Long
     ) {
         val displayedVisitId = tab.displayedHistoryVisitId
+        // Any cancel consumes this tab's active snapshot: it is restored only
+        // in the fresh-visit branch below when generation + visit still match
+        // (callers already verified the generation via resolveOriginTab);
+        // in every other case it is discarded so it cannot leak into a later
+        // navigation in this tab.
+        val activeSnapshot = promptForwardSnapshots.remove(tab.id)
+        val snapshotToRestore = activeSnapshot?.takeIf {
+            it.generation == requestGeneration && it.promptVisitId == historyVisitId
+        }?.visits
         if (historyVisitId != null && historyVisitId != displayedVisitId) {
             if (historyCreatedNewEntry) {
+                val promptVisitIsCurrent =
+                    tab.currentHistoryVisitId() == historyVisitId
                 tab.removeHistoryVisit(historyVisitId)
+                if (promptVisitIsCurrent && snapshotToRestore != null) {
+                    tab.restoreForwardStackAfterVisit(displayedVisitId, snapshotToRestore)
+                } else if (displayedVisitId != null &&
+                    tab.currentHistoryVisitId() != displayedVisitId
+                ) {
+                    // Prompt visit was already coalesced away (adjacent-duplicate
+                    // drop on a chained resume) or was not current: realign the
+                    // index with the page still on screen.
+                    tab.restoreCurrentHistoryVisit(displayedVisitId)
+                }
             } else if (displayedVisitId != null) {
                 tab.restoreCurrentHistoryVisit(displayedVisitId)
             }
@@ -909,8 +1012,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tab: TabState,
         finalUrl: String,
         addToHistory: Boolean,
-        historyVisit: HistoryAddition?
+        historyVisit: HistoryAddition?,
+        sensitive: Boolean = false
     ) {
+        // Sensitive loads already mask every result URL to the public target,
+        // so finalUrl should never be the real (query-bearing) URL here; guard
+        // anyway so a masking regression can never write it into history.
+        if (sensitive) return
         when {
             historyVisit != null -> tab.replaceHistoryVisitUrl(historyVisit.visitId, finalUrl)
             addToHistory -> tab.addToHistory(finalUrl)
@@ -958,7 +1066,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             // requested URL (or the current back/forward entry) to the final URL
             // instead of appending a second entry the user would Back through.
             // (Sensitive loads mask finalUrl to the requested URL, so never enter here.)
-            retargetHistoryAfterRedirect(tab, finalUrl, addToHistory, historyVisit)
+            retargetHistoryAfterRedirect(tab, finalUrl, addToHistory, historyVisit, sensitive)
         }
         tab.capsuleIdentity = CapsuleIdentityGenerator.fromUrl(finalUrl)
 
@@ -1198,6 +1306,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         // resumes already removed their own pending entry before calling.)
         pendingInputRequests.remove(tabId)
 
+        // Forward-snapshot lifecycle entry rule: a superseded load's pending
+        // snapshot is dropped. The active (prompt-owned) snapshot is consumed
+        // here too: if this load resumes the prompt's visit (input submit,
+        // cert selection, backoff expiry all pass it as historyAddition) it
+        // moves to pending under the new generation, so the resume's outcome
+        // decides (success/error discard, chained dialog re-promotes); any
+        // other navigation discards it outright.
+        pendingForwardSnapshots.remove(tabId)
+        val activeForwardSnapshot = promptForwardSnapshots.remove(tabId)
+        if (activeForwardSnapshot != null && historyAddition != null &&
+            activeForwardSnapshot.promptVisitId == historyAddition.visitId
+        ) {
+            pendingForwardSnapshots[tabId] =
+                activeForwardSnapshot.copy(generation = requestGeneration)
+        }
+
         loadingJobs[tabId]?.cancel()
         cancelEmbeddedMediaJobsForTab(tabId)
         cleanupTempMediaFiles(currentTab)
@@ -1229,9 +1353,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 // redirect or cert warning afterwards still retargets this
                 // same visit to the final URL, keeping one visit per chain.
                 // In-place retarget also preserves the forward stack for
-                // back/forward-origin resumes. Sensitive loads never pass a
-                // historyAddition and targetUrl here is the public URL, so
-                // the real sensitive URL is never written to history.
+                // back/forward-origin resumes. Sensitive loads DO pass a
+                // historyAddition (to preserve its created-flag into chained
+                // dialogs) but the retarget is suppressed and targetUrl here
+                // is the public URL, so the real sensitive URL is never
+                // written to history.
                 historyAddition != null -> {
                     if (sensitiveUrl == null) {
                         historyAddition.let {
@@ -1242,7 +1368,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     historyAddition
                 }
                 addToHistory -> {
+                    // Capture the forward stack BEFORE addToHistory truncates
+                    // it (only kept if this add creates the new entry and the
+                    // load ends in a prompt/cert/backoff dialog; see
+                    // ForwardStackSnapshot). Forward visits are pre-existing
+                    // public history entries; sensitive loads store only their
+                    // masked public target in a visit, so no sensitive query
+                    // URL can enter this snapshot.
+                    val forwardSnapshot = currentTab.snapshotForwardStack()
                     val addition = currentTab.addToHistory(targetUrl)
+                    if (addition.createdNewEntry && forwardSnapshot.isNotEmpty()) {
+                        pendingForwardSnapshots[tabId] = ForwardStackSnapshot(
+                            generation = requestGeneration,
+                            promptVisitId = addition.visitId,
+                            visits = forwardSnapshot
+                        )
+                    }
                     schedulePersistTabSession()
                     addition
                 }
@@ -1293,6 +1434,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             canRetry = false
                         ))
                     }
+                    // Local outcomes never re-promote a snapshot (see
+                    // ForwardStackSnapshot lifecycle).
+                    discardPendingForwardSnapshot(tabId, requestGeneration)
                     return@launch
                 } catch (e: CancellationException) {
                     throw e
@@ -1303,6 +1447,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     if (loadingJobs[tabId] != currentCoroutineContext()[Job]) {
                         throw CancellationException("Page load superseded")
                     }
+                    discardPendingForwardSnapshot(tabId, requestGeneration)
                     val mappedLocalError = mappedLoadError(e, targetUrl, sensitive = false)
                     handleLoadError(
                         currentTab, targetUrl, GeminiError(
@@ -1329,6 +1474,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 // fall through and refetch rather than applying a stale body.
                 val cached = currentTab.getCachedPage(targetUrl)
                 if (cached != null) {
+                    discardPendingForwardSnapshot(tabId, requestGeneration)
                     try {
                         dismissSearchForPageReplacement(currentTab)
                         currentTab.applyCachedPage(targetUrl, cached)
@@ -1361,13 +1507,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 ensureActive()
 
                 when (result) {
-                    is FetchResult.Success -> handleSuccess(
-                        result, currentTab, targetUrl, addToHistory,
-                        sensitive = sensitiveUrl != null, historyVisit = historyVisit,
-                        requestGeneration = requestGeneration
-                    )
+                    is FetchResult.Success -> {
+                        discardPendingForwardSnapshot(tabId, requestGeneration)
+                        handleSuccess(
+                            result, currentTab, targetUrl, addToHistory,
+                            sensitive = sensitiveUrl != null, historyVisit = historyVisit,
+                            requestGeneration = requestGeneration
+                        )
+                    }
 
                     is FetchResult.InputRequired -> {
+                        promotePendingForwardSnapshot(
+                            tabId, requestGeneration, historyVisit?.visitId
+                        )
                         pendingInputRequests[currentTab.id] = PendingInputRequest(
                             generation = requestGeneration,
                             identity = result.identity
@@ -1383,12 +1535,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     is FetchResult.CertificateWarning -> {
+                        discardPendingForwardSnapshot(tabId, requestGeneration)
                         val warning = result.interstitial
                         val pendingUrl = warning.pendingUrl
-                        if (currentTab.url != pendingUrl) {
+                        // sensitiveUrl guard: pendingUrl is already masked to the
+                        // public target for sensitive loads (so this is normally
+                        // a no-op there), and retargetHistoryAfterRedirect
+                        // refuses sensitive retargets outright as a backstop.
+                        if (sensitiveUrl == null && currentTab.url != pendingUrl) {
                             // Same single-visit coalescing as a successful redirect:
                             // the pending (final) hop replaces the requested URL.
-                            retargetHistoryAfterRedirect(currentTab, pendingUrl, addToHistory, historyVisit)
+                            retargetHistoryAfterRedirect(
+                                currentTab, pendingUrl, addToHistory, historyVisit,
+                                sensitive = false
+                            )
                         }
                         handleLoadError(currentTab, pendingUrl, GeminiError(
                             statusCode = 0,
@@ -1398,25 +1558,43 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             certificateInterstitial = warning
                         ))
                     }
-                    is FetchResult.CertificateRequired -> certificateManager.showCertificateRequired(
-                        result.statusCode, result.meta, result.url,
-                        originTabId = currentTab.id,
-                        requestGeneration = requestGeneration,
-                        historyVisitId = historyVisit?.visitId ?: currentTab.currentHistoryVisitId(),
-                        historyCreatedNewEntry = historyVisit?.createdNewEntry ?: false,
-                        resumeAddToHistory = addToHistory
-                    )
+                    is FetchResult.CertificateRequired -> {
+                        promotePendingForwardSnapshot(
+                            tabId, requestGeneration, historyVisit?.visitId
+                        )
+                        certificateManager.showCertificateRequired(
+                            result.statusCode, result.meta, result.url,
+                            originTabId = currentTab.id,
+                            requestGeneration = requestGeneration,
+                            historyVisitId = historyVisit?.visitId ?: currentTab.currentHistoryVisitId(),
+                            historyCreatedNewEntry = historyVisit?.createdNewEntry ?: false,
+                            resumeAddToHistory = addToHistory
+                        )
+                    }
 
-                    is FetchResult.SlowDown -> dialogManager.showBackoff(
-                        result.url, result.meta,
-                        originTabId = currentTab.id,
-                        requestGeneration = requestGeneration
-                    )
+                    is FetchResult.SlowDown -> {
+                        // The backoff dialog owns the snapshot until the retry
+                        // resumes it (or the user cancels the backoff).
+                        promotePendingForwardSnapshot(
+                            tabId, requestGeneration, historyVisit?.visitId
+                        )
+                        dialogManager.showBackoff(
+                            result.url, result.meta,
+                            originTabId = currentTab.id,
+                            requestGeneration = requestGeneration,
+                            historyVisitId = historyVisit?.visitId ?: currentTab.currentHistoryVisitId(),
+                            historyCreatedNewEntry = historyVisit?.createdNewEntry ?: false,
+                            resumeAddToHistory = addToHistory
+                        )
+                    }
                     is FetchResult.Error -> {
                         val shouldOfferIdentity = result.error.statusCode == 51 &&
                                 selectedAlias == null &&
                                 certificateManager.hasActiveCertificates()
                         if (shouldOfferIdentity) {
+                            promotePendingForwardSnapshot(
+                                tabId, requestGeneration, historyVisit?.visitId
+                            )
                             certificateManager.showCertificateRequired(
                                 statusCode = 60,
                                 meta = "This resource may require a client certificate. Select an identity to try.",
@@ -1428,6 +1606,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                 resumeAddToHistory = addToHistory
                             )
                         } else {
+                            discardPendingForwardSnapshot(tabId, requestGeneration)
                             handleLoadError(currentTab, targetUrl, result.error)
                         }
                     }
@@ -1442,6 +1621,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (loadingJobs[tabId] != currentCoroutineContext()[Job]) {
                     throw CancellationException("Page load superseded")
                 }
+                discardPendingForwardSnapshot(tabId, requestGeneration)
                 val mappedError = mappedLoadError(
                     e,
                     urlForHost = targetUrl,
@@ -1473,7 +1653,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val currentTab = activeTab ?: return
             val resolvedUrl = resolveUrl(linkUrl, currentTab.url)
             val resolvedUri = URI(resolvedUrl)
-            val requiresInput = linkUrl.endsWith("?") || linkUrl.contains("%s")
+            // Trailing-'?' links are fetched first (below) so the server's
+            // own 10/11 response supplies the real prompt text, Lagrange
+            // style. '%s' template links cannot be fetched without input to
+            // substitute, so they keep the local generic prompt (limitation:
+            // no server prompt text for templates).
+            val isTemplateInput = linkUrl.contains("%s")
+            val isTrailingInput = linkUrl.endsWith("?") && !isTemplateInput
 
             val scheme = resolvedUri.scheme?.lowercase()
             if (scheme == "http" || scheme == "https") {
@@ -1482,7 +1668,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
 
             val isGemini = scheme == null || scheme == "gemini"
-            if (requiresInput && isGemini) {
+            if (isTrailingInput && isGemini) {
+                // Fetch-first: load the stripped base URL as a fresh history
+                // visit. The server's 10/11 response then drives the normal
+                // FetchResult.InputRequired producer (real prompt text,
+                // historyVisit/historyCreated/resumeAddToHistory carried);
+                // submit resumes that visit (retargeted to the submitted
+                // URL), cancel removes the phantom fresh visit and restores
+                // the truncated forward stack, cert-required chains resume
+                // the same visit, and a direct 20 just loads the page. URI
+                // resolution may already have dropped the trailing '?', in
+                // which case removeSuffix is a no-op.
+                val baseUrl = resolvedUrl.removeSuffix("?")
+                currentTab.updateUrl(baseUrl)
+                loadPage(addToHistory = true)
+                return
+            }
+            if (isTemplateInput && isGemini) {
                 val generation = currentLoadGeneration(currentTab.id)
                 pendingInputRequests[currentTab.id] = PendingInputRequest(
                     generation = generation,
@@ -1664,7 +1866,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (state != null) {
             resolveOriginTab(state.originTabId, state.requestGeneration)?.let { tab ->
                 restoreDisplayedPageAfterPromptCancel(
-                    tab, state.historyVisitId, state.historyCreatedNewEntry, state.url
+                    tab, state.historyVisitId, state.historyCreatedNewEntry, state.url,
+                    state.requestGeneration
                 )
             }
         }
@@ -1785,7 +1988,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     // Backoff
-    fun cancelBackoff() = dialogManager.cancelBackoff()
+    fun cancelBackoff() {
+        // Cancelling the retry abandons the snapshot the backoff dialog was
+        // owning; the next navigation in that tab would discard it anyway.
+        dialogState.backoff?.originTabId?.let { discardForwardSnapshots(it) }
+        dialogManager.cancelBackoff()
+    }
 
     // Embedded media loading (Lagrange-style!)
     fun loadEmbeddedMedia(itemId: Int) {

@@ -42,8 +42,21 @@ import javax.net.ssl.TrustManager
 private const val TAG = "GeminiClient"
 private const val MAX_URI_BYTES = 1024
 private const val MAX_SSL_RETRIES = 3
-// F5: timeouts/handshake drops get exactly one extra attempt (2 total), non-sensitive only.
+// F5: pre-request timeouts/handshake drops get exactly one extra attempt
+// (2 total), non-sensitive only; see fetchWithRetry for the attempt table.
 private const val MAX_TIMEOUT_RETRIES = 1
+// Phases in fetchInternal that complete before the Gemini request line is
+// flushed. A timeout/EOF/reset in one of these phases means the request
+// cannot have reached the server, so one automatic retry cannot
+// double-execute a status-10 submit. "sending Gemini request" is excluded
+// (write/flush may partially deliver) as is "reading Gemini response".
+private val PRE_REQUEST_PHASES = setOf(
+    "opening socket",
+    "DNS resolution",
+    "TCP connection",
+    "TLS handshake",
+    "server certificate verification"
+)
 private const val TIMEOUT_RETRY_DELAY_MS = 300L
 private const val CONNECT_TIMEOUT_MS = 10_000
 private const val READ_TIMEOUT_MS = 30_000
@@ -72,7 +85,17 @@ sealed class GeminiFetchResult {
         val url: String
     ) : GeminiFetchResult()
 
-    data class Error(val exception: Exception) : GeminiFetchResult()
+    /**
+     * @property isPreRequestFailure true only when [exception] is a timeout
+     * or handshake EOF/reset that occurred in a [PRE_REQUEST_PHASES] phase,
+     * before the request line was flushed, so re-sending cannot duplicate a
+     * status-10 submit. Set by fetchInternal from the phase at failure time;
+     * read only by fetchWithRetry's retry decision.
+     */
+    data class Error(
+        val exception: Exception,
+        val isPreRequestFailure: Boolean = false
+    ) : GeminiFetchResult()
 }
 
 class GeminiClient(
@@ -143,28 +166,49 @@ class GeminiClient(
      * fail with DECRYPTION_FAILED_OR_BAD_RECORD_MAC when processing post-handshake
      * messages (e.g. NewSessionTicket). A fresh connection usually succeeds.
      *
-     * F5: a timeout in connect/TLS-handshake/read, or an SSLProtocolException
-     * handshake drop ("Unexpected EOF"/connection reset), also gets exactly one
-     * retry on a fresh connection -- but only for non-sensitive requests. A
-     * timed-out sensitive request may already have reached the server, so it is
-     * never silently re-sent.
+     * Phase-aware timeout/EOF retry (F5): a SocketTimeoutException, or an
+     * SSLProtocolException handshake drop ("Unexpected EOF"/connection reset),
+     * is re-sent only when fetchInternal tagged the failure
+     * [GeminiFetchResult.Error.isPreRequestFailure], i.e. it happened during
+     * DNS resolution, TCP connect or TLS handshake (see PRE_REQUEST_PHASES),
+     * before the request line was flushed. A failure while sending or reading
+     * ("reading Gemini response") means the request may already have reached
+     * the server -- retrying a status-10 form submit (sent as a GET query)
+     * would double-execute it -- so it returns at once and the user can Try
+     * Again manually from the error page. The returned exception is unchanged
+     * (SocketTimeoutException "Connection timed out during <phase>" with the
+     * original as cause), so BrowserViewModel's cause-chain timeout mapping
+     * is unaffected; the phase lives only on the Error marker.
      *
-     * The pre-existing transient-SSL retry (BAD_DECRYPT / BAD_RECORD_MAC) is
-     * gated the same way: sensitive requests are never auto-retried for SSL
-     * failures either. Those errors typically surface while writing the
-     * request or reading the response, i.e. after the sensitive request may
-     * already have reached the server, so silently re-sending it on a fresh
-     * connection carries the same duplicate-submission risk as a timeout
-     * retry. A sensitive BAD_DECRYPT therefore returns after attempt 1 (logs
-     * still suppressed); the user can explicitly retry from the error page.
+     * Attempt table (non-sensitive; sensitive requests never auto-retry any
+     * failure kind and stop after attempt 1):
      *
-     * MAX_SSL_RETRIES remains the overall loop bound, so mixed sequences (e.g.
-     * timeout then transient SSL) stop at 3 attempts; the timeout budget alone
-     * is 1 retry (2 attempts). Success/CertificateWarning/CertificateRequired
-     * results and non-retryable errors return at once, and CancellationException
+     * | Failure sequence | Attempts | Last attempt caused by |
+     * | --- | --- | --- |
+     * | pre-request timeout/EOF, then same | 2 | the single timeout retry |
+     * | send/read-phase timeout or mid-response EOF/reset | 1 | -- (returned at once) |
+     * | transient SSL repeatedly | up to 3 | transient-SSL retries |
+     * | pre-request timeout/EOF, then transient SSL | 3 | attempt 2: timeout; attempt 3: SSL |
+     * | transient SSL, then pre-request timeout/EOF | 2 | attempt 2: SSL; timeout blocked |
+     * | pre-request timeout/EOF, then pre-request timeout/EOF | 2 | budget (MAX_TIMEOUT_RETRIES = 1) exhausted |
+     *
+     * So a timeout/EOF retry only ever causes attempt 2, never attempt 3;
+     * a third attempt, when reached, is always caused by the pre-existing
+     * transient-SSL retry within the MAX_SSL_RETRIES loop bound.
+     * Success/CertificateWarning/CertificateRequired results and
+     * non-retryable errors return at once, and CancellationException
      * propagates (ensureActive before each attempt and delay between attempts).
      * The retry re-runs fetchInternal per request, so caller redirects are
      * unchanged; for fetchToFile it restarts the transfer (temp file truncated).
+     *
+     * The pre-existing transient-SSL retry is left unchanged and remains
+     * phase-blind: BAD_DECRYPT / BAD_RECORD_MAC typically surface on
+     * post-handshake records while reading, i.e. after the request was sent,
+     * so it carries the same theoretical duplicate-submission risk. It is
+     * out of scope for this phase-aware timeout/EOF fix (documented residual
+     * risk); sensitive requests remain excluded from it for exactly that
+     * reason, and a sensitive BAD_DECRYPT returns after attempt 1 (logs
+     * still suppressed) for the user to retry explicitly.
      *
      * This is a stupid hack and should be removed if I ever understand the issue.
      */
@@ -189,8 +233,13 @@ class GeminiClient(
             // but never for sensitive requests (see KDoc): their request may
             // already have reached the server.
             val useSslRetry = !sensitive && sslException != null && isTransientSslException(sslException)
-            val useTimeoutRetry = !useSslRetry && !sensitive &&
-                timeoutRetriesUsed < MAX_TIMEOUT_RETRIES && isOneTimeRetryableFailure(exception)
+            // Phase-aware timeout/EOF retry: the marker proves the failure
+            // preceded the request flush; attempt == 1 ensures it only ever
+            // causes attempt 2 (never a timeout-caused attempt 3), and the
+            // counter caps timeout-caused retries at MAX_TIMEOUT_RETRIES.
+            val useTimeoutRetry = !useSslRetry && !sensitive && attempt == 1 &&
+                timeoutRetriesUsed < MAX_TIMEOUT_RETRIES && error.isPreRequestFailure &&
+                isOneTimeRetryableFailure(exception)
             if (!useSslRetry && !useTimeoutRetry) {
                 return result
             }
@@ -388,7 +437,13 @@ class GeminiClient(
         } catch (e: SocketTimeoutException) {
             currentCoroutineContext().ensureActive()
             val timeout = SocketTimeoutException("Connection timed out during $phase").apply { initCause(e) }
-            if (sensitive) return GeminiFetchResult.Error(SocketTimeoutException(timeout.message))
+            val preRequestFailure = isPreRequestPhase(phase)
+            if (sensitive) {
+                return GeminiFetchResult.Error(
+                    SocketTimeoutException(timeout.message),
+                    isPreRequestFailure = preRequestFailure
+                )
+            }
             Log.e(TAG, "Timeout during $phase for $host:$port", e)
             consoleLogger.log(
                 ConsoleCategory.ERROR,
@@ -396,7 +451,7 @@ class GeminiClient(
                 timeout.message ?: "Connection timed out",
                 detail = "Server: $host:$port"
             )
-            GeminiFetchResult.Error(timeout)
+            GeminiFetchResult.Error(timeout, isPreRequestFailure = preRequestFailure)
         } catch (e: Exception) {
             // Cancellation can close a blocking socket with SocketException or SSLException.
             currentCoroutineContext().ensureActive()
@@ -407,9 +462,15 @@ class GeminiClient(
             }
             // Raw detail (BoringSSL alerts, parser messages, ...) goes to the
             // log/console only; the returned exception carries a short
-            // user-facing message (see userFacingException).
+            // user-facing message (see userFacingException). The marker is
+            // computed from the original chain + phase before mapping, so a
+            // handshake-wrapped timeout/EOF stays distinguishable from a
+            // mid-response one after mapping to a plain SSLException.
             val userError = userFacingException(e, host, sensitive, phase)
-            if (sensitive) return GeminiFetchResult.Error(userError)
+            val preRequestFailure = isPreRequestPhase(phase) && isOneTimeRetryableFailure(e)
+            if (sensitive) {
+                return GeminiFetchResult.Error(userError, isPreRequestFailure = preRequestFailure)
+            }
             Log.e(TAG, "Failed during $phase for $host:$port", e)
             consoleLogger.log(
                 ConsoleCategory.ERROR,
@@ -417,7 +478,7 @@ class GeminiClient(
                 "✕ ${e.javaClass.simpleName}: ${e.message ?: "Unknown error"}",
                 detail = "Server: $host:$port; phase: $phase"
             )
-            GeminiFetchResult.Error(userError)
+            GeminiFetchResult.Error(userError, isPreRequestFailure = preRequestFailure)
         }
     }
 
@@ -491,13 +552,17 @@ class GeminiClient(
             upper.contains("DECRYPTION_FAILED")
     }
 
+    private fun isPreRequestPhase(phase: String): Boolean = phase in PRE_REQUEST_PHASES
+
     /**
-     * F5 one-retry eligibility: a connect/handshake/read timeout, whether thrown
-     * directly as SocketTimeoutException (connect/read) or wrapped by TLS during
-     * handshake, or an SSLProtocolException handshake drop ("Unexpected EOF" /
-     * connection reset). The latter fits isTransientSslException's philosophy
-     * (a fresh connection commonly succeeds) but gets only this single retry,
-     * not MAX_SSL_RETRIES. Caller gates this on !sensitive.
+     * Type/message detection for the F5 one-retry budget: a timeout, whether
+     * thrown directly as SocketTimeoutException (connect/read) or wrapped by
+     * TLS during handshake, or an SSLProtocolException drop ("Unexpected EOF" /
+     * connection reset). Runs on either the original exception (to set
+     * [GeminiFetchResult.Error.isPreRequestFailure] in fetchInternal) or the
+     * mapped user-facing one (fetchWithRetry's re-check); phase eligibility
+     * itself is the marker, so a mid-response EOF/reset detected here is
+     * still not retried. Caller gates on !sensitive + marker + budget.
      */
     private fun isOneTimeRetryableFailure(exception: Exception): Boolean {
         if (exception is CancellationException) {

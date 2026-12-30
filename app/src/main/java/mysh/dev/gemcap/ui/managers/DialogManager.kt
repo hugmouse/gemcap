@@ -12,13 +12,18 @@ import mysh.dev.gemcap.domain.DownloadPromptState
 import mysh.dev.gemcap.domain.InputPromptState
 import mysh.dev.gemcap.network.BackoffManager
 import mysh.dev.gemcap.ui.model.DialogState
+import java.util.UUID
 
 class DialogManager(
     private val backoffManager: BackoffManager,
     private val scope: CoroutineScope,
-    // (url, originTabId, requestGeneration) captured when the backoff began,
-    // so the automatic retry targets the originating tab, not the active one.
-    private val onBackoffExpired: (String, String?, Long) -> Unit
+    // (url, originTabId, requestGeneration, historyVisitId,
+    // historyCreatedNewEntry, resumeAddToHistory) captured when the backoff
+    // began, so the automatic retry targets the originating tab/visit, not
+    // the active one.
+    private val onBackoffExpired: (
+        String, String?, Long, String?, Boolean, Boolean
+    ) -> Unit
 ) {
     var dialogState by mutableStateOf(DialogState())
         private set
@@ -53,7 +58,10 @@ class DialogManager(
                 requestGeneration = requestGeneration,
                 historyVisitId = historyVisitId,
                 historyCreatedNewEntry = historyCreatedNewEntry,
-                resumeAddToHistory = resumeAddToHistory
+                resumeAddToHistory = resumeAddToHistory,
+                // Fresh id per call: scopes the dialog's text state to this
+                // prompt instance only (see InputPromptState.promptId).
+                promptId = UUID.randomUUID().toString()
             )
         )
     }
@@ -88,13 +96,21 @@ class DialogManager(
         url: String,
         meta: String,
         originTabId: String?,
-        requestGeneration: Long
+        requestGeneration: Long,
+        historyVisitId: String? = null,
+        historyCreatedNewEntry: Boolean = false,
+        resumeAddToHistory: Boolean = true
     ) {
         // BackoffManager state is keyed by URL only; bind the originating
-        // tab/generation onto the copy shown (and retried) from here.
+        // tab/generation/history visit onto the copy shown (and retried) from
+        // here. The manager's stored state keeps the defaults, so the binding
+        // must be re-applied to every copy taken from it (countdown loop).
         val newBackoffState = backoffManager.recordBackoff(url, meta).copy(
             originTabId = originTabId,
-            requestGeneration = requestGeneration
+            requestGeneration = requestGeneration,
+            historyVisitId = historyVisitId,
+            historyCreatedNewEntry = historyCreatedNewEntry,
+            resumeAddToHistory = resumeAddToHistory
         )
         dialogState = dialogState.copy(backoff = newBackoffState)
         startBackoffCountdown(url, newBackoffState)
@@ -107,13 +123,23 @@ class DialogManager(
                 dialogState = dialogState.copy(
                     backoff = backoffManager.getBackoffState(url)?.copy(
                         originTabId = boundState.originTabId,
-                        requestGeneration = boundState.requestGeneration
+                        requestGeneration = boundState.requestGeneration,
+                        historyVisitId = boundState.historyVisitId,
+                        historyCreatedNewEntry = boundState.historyCreatedNewEntry,
+                        resumeAddToHistory = boundState.resumeAddToHistory
                     )
                 )
                 delay(1000)
             }
             dialogState = dialogState.copy(backoff = null)
-            onBackoffExpired(url, boundState.originTabId, boundState.requestGeneration)
+            onBackoffExpired(
+                url,
+                boundState.originTabId,
+                boundState.requestGeneration,
+                boundState.historyVisitId,
+                boundState.historyCreatedNewEntry,
+                boundState.resumeAddToHistory
+            )
         }
     }
 

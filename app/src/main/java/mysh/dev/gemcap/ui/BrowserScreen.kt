@@ -140,6 +140,7 @@ fun BrowserScreen(
     var showTabSwitcher by rememberSaveable { mutableStateOf(false) }
     val view = LocalView.current
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
 
     val callbacks = remember(viewModel, onThemeModeChanged, onFontSizeChanged, view, density) {
         BrowserCallbacksImpl(
@@ -251,6 +252,19 @@ fun BrowserScreen(
 
     val snackbarHostState = viewModel.snackbarHostState
 
+    // Capture the still-displayed active tab into its preview (same
+    // drawToBitmap mechanism as the switcher-open capture). Must run
+    // BEFORE any switch-away state change, while the outgoing tab is the
+    // last laid-out frame — capturing at content-list dispose would draw
+    // the incoming tab/blank frame. A failed capture keeps any existing
+    // preview instead of clearing it.
+    val captureActiveTabPreview: () -> Unit = {
+        val bitmap = ScreenshotUtils.captureAndCropScreenshot(view, density)
+        if (bitmap != null) {
+            viewModel.activeTab?.previewBitmap = bitmap
+        }
+    }
+
     BrowserScaffold(
         modifier = modifier,
         tabsState = tabsState,
@@ -259,9 +273,12 @@ fun BrowserScreen(
         dialogsState = dialogsState,
         contentState = contentState,
         showTabSwitcher = showTabSwitcher,
+        onCaptureActiveTabPreview = captureActiveTabPreview,
         onShowTabSwitcher = {
-            viewModel.activeTab?.previewBitmap =
-                ScreenshotUtils.captureAndCropScreenshot(view, density)
+            captureActiveTabPreview()
+            // Hide the IME (e.g. floating suggestion pill) so it does not
+            // leak over the switcher grid; clearing focus hides it.
+            focusManager.clearFocus()
             showTabSwitcher = true
         },
         onDismissTabSwitcher = { showTabSwitcher = false },
@@ -283,6 +300,7 @@ private fun BrowserScaffold(
     showTabSwitcher: Boolean,
     onShowTabSwitcher: () -> Unit,
     onDismissTabSwitcher: () -> Unit,
+    onCaptureActiveTabPreview: () -> Unit,
     snackbarHostState: SnackbarHostState,
     callbacks: BrowserCallbacks,
     playerManager: GemcapPlayerManager,
@@ -292,8 +310,12 @@ private fun BrowserScaffold(
 
     var fullscreenPlayer by remember { mutableStateOf<Player?>(null) }
     // "Edit address" requests from the error page: incrementing focuses the
-    // address bar with its current text selected (see AddressBar).
-    var addressFocusRequest by remember { mutableIntStateOf(0) }
+    // address bar with its current text selected (see AddressBar, which
+    // consumes each value exactly once). Saveable so the counter survives
+    // recreation in lockstep with AddressBar's saveable last-handled marker:
+    // a restored stale value compares equal there and does not refire, while
+    // an increment that landed just before recreation is not lost.
+    var addressFocusRequest by rememberSaveable { mutableIntStateOf(0) }
     val activeTab = contentState.activeTab
     val panelState = dialogsState.panelState
     val homePageUrl = normalizeHomeUrl(
@@ -331,7 +353,8 @@ private fun BrowserScaffold(
                     toolbarState = toolbarState,
                     onShowTabSwitcher = onShowTabSwitcher,
                     callbacks = callbacks,
-                    addressFocusRequest = addressFocusRequest
+                    addressFocusRequest = addressFocusRequest,
+                    onCaptureActiveTabPreview = onCaptureActiveTabPreview
                 )
             },
             snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -349,6 +372,7 @@ private fun BrowserScaffold(
                     playerManager = playerManager,
                     onFullscreen = { player -> fullscreenPlayer = player },
                     onEditAddress = { addressFocusRequest++ },
+                    onCaptureActiveTabPreview = onCaptureActiveTabPreview,
                     modifier = Modifier.weight(1f)
                 )
                 if (panelState.showConsole) {
@@ -415,7 +439,8 @@ private fun BrowserControlBar(
     toolbarState: ToolbarState,
     onShowTabSwitcher: () -> Unit,
     callbacks: BrowserCallbacks,
-    addressFocusRequest: Int = 0
+    addressFocusRequest: Int = 0,
+    onCaptureActiveTabPreview: () -> Unit = {}
 ) {
     logRecomposition { ">>> BrowserControlBar" }
 
@@ -431,7 +456,8 @@ private fun BrowserControlBar(
                 TabStripSection(
                     tabs = tabsState.tabs,
                     activeTabId = tabsState.activeTabId,
-                    callbacks = callbacks
+                    callbacks = callbacks,
+                    onCaptureActiveTabPreview = onCaptureActiveTabPreview
                 )
             }
 
@@ -441,7 +467,8 @@ private fun BrowserControlBar(
                     toolbarState = toolbarState,
                     onShowTabSwitcher = onShowTabSwitcher,
                     callbacks = callbacks,
-                    addressFocusRequest = addressFocusRequest
+                    addressFocusRequest = addressFocusRequest,
+                    onCaptureActiveTabPreview = onCaptureActiveTabPreview
                 )
             }
         }
@@ -455,16 +482,28 @@ private fun BrowserControlBar(
 private fun TabStripSection(
     tabs: ImmutableList<TabState>,
     activeTabId: String?,
-    callbacks: BrowserCallbacks
+    callbacks: BrowserCallbacks,
+    onCaptureActiveTabPreview: () -> Unit = {}
 ) {
     logRecomposition { ">>> TabStripSection" }
 
+    // Capture-on-switch-away: snapshot the outgoing tab before the switch
+    // while it is still displayed. Closing a tab needs no preview (the tab
+    // is discarded). Switcher-mediated switches need no capture here: the
+    // switcher-open capture already snapshotted the active tab, and the
+    // grid covers the view at selection time.
     TopTabStrip(
         tabs = tabs,
         activeTabId = activeTabId,
-        onTabSelected = { callbacks.onSelectTab(it) },
+        onTabSelected = { id ->
+            if (id != activeTabId) onCaptureActiveTabPreview()
+            callbacks.onSelectTab(id)
+        },
         onTabClosed = { callbacks.onCloseTab(it) },
-        onNewTab = { callbacks.onNewTab() }
+        onNewTab = {
+            onCaptureActiveTabPreview()
+            callbacks.onNewTab()
+        }
     )
 }
 
@@ -474,7 +513,8 @@ private fun ControlBarSection(
     toolbarState: ToolbarState,
     onShowTabSwitcher: () -> Unit,
     callbacks: BrowserCallbacks,
-    addressFocusRequest: Int = 0
+    addressFocusRequest: Int = 0,
+    onCaptureActiveTabPreview: () -> Unit = {}
 ) {
     logRecomposition { ">>> ControlBarSection (url=${addressBarState.url})" }
 
@@ -483,7 +523,8 @@ private fun ControlBarSection(
         toolbarState = toolbarState,
         onShowTabSwitcher = onShowTabSwitcher,
         callbacks = callbacks,
-        addressFocusRequest = addressFocusRequest
+        addressFocusRequest = addressFocusRequest,
+        onCaptureActiveTabPreview = onCaptureActiveTabPreview
     )
 }
 
@@ -495,6 +536,7 @@ private fun BrowserContent(
     playerManager: GemcapPlayerManager,
     onFullscreen: (Player) -> Unit,
     onEditAddress: () -> Unit = {},
+    onCaptureActiveTabPreview: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     logRecomposition {
@@ -554,7 +596,8 @@ private fun BrowserContent(
                     searchState = searchState,
                     callbacks = callbacks,
                     playerManager = playerManager,
-                    onFullscreen = onFullscreen
+                    onFullscreen = onFullscreen,
+                    onCaptureActiveTabPreview = onCaptureActiveTabPreview
                 )
             }
         }
@@ -629,7 +672,8 @@ private fun GeminiContentList(
     searchState: SearchState,
     callbacks: BrowserCallbacks,
     playerManager: GemcapPlayerManager,
-    onFullscreen: (Player) -> Unit
+    onFullscreen: (Player) -> Unit,
+    onCaptureActiveTabPreview: () -> Unit = {}
 ) {
     logRecomposition { ">>> GeminiContentList (${content.size} items)" }
 
@@ -731,7 +775,13 @@ private fun GeminiContentList(
     val contentActions = remember(callbacks, playerManager, tab.id) {
         ContentActions(
             onLinkClick = callbacks::onLinkClick,
-            onOpenImageInNewTab = callbacks::onOpenImageInNewTab,
+            // Opening an image activates a new tab: capture the outgoing
+            // tab first, while it is still displayed. (Open-in-new-tab for
+            // links does not switch tabs, so it needs no capture.)
+            onOpenImageInNewTab = { url ->
+                onCaptureActiveTabPreview()
+                callbacks.onOpenImageInNewTab(url)
+            },
             onCopyLink = callbacks::onCopyLink,
             onOpenInNewTab = callbacks::onOpenInNewTab,
             onLoadEmbeddedMedia = callbacks::onLoadEmbeddedMedia,
@@ -828,6 +878,9 @@ private fun TabSwitcherOverlay(
 ) {
     logRecomposition { ">>> TabSwitcherOverlay" }
 
+    // No capture-on-switch here: the switcher is covering the view at
+    // selection time (capturing would snapshot the grid), and the
+    // switcher-open capture already snapshotted the outgoing active tab.
     TabSwitcherScreen(
         tabs = tabs,
         activeTabId = activeTabId,

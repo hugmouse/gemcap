@@ -1,6 +1,7 @@
 package mysh.dev.gemcap.domain
 
 import androidx.compose.runtime.Immutable
+import java.util.UUID
 
 data class GeminiResponse(
     val status: Int,
@@ -143,7 +144,13 @@ data class InputPromptState(
     // visit id means the submit starts a fresh visit via addToHistory.
     val historyVisitId: String? = null,
     val historyCreatedNewEntry: Boolean = false,
-    val resumeAddToHistory: Boolean = true
+    val resumeAddToHistory: Boolean = true,
+    // Unique per showInputPrompt call (DialogManager supplies a fresh UUID).
+    // The dialog keys its text state by this id so a re-prompt on the same
+    // tab/generation/target can never resurrect a previous prompt's typed
+    // text -- in particular a cancelled sensitive (password) prompt must
+    // never carry over as plaintext into a later prompt.
+    val promptId: String = UUID.randomUUID().toString()
 )
 
 data class GeminiError(
@@ -206,7 +213,15 @@ data class BackoffState(
     // Tab (and load generation) that originated this backoff. The automatic
     // retry on expiry must reload that tab only.
     val originTabId: String? = null,
-    val requestGeneration: Long = 0L
+    val requestGeneration: Long = 0L,
+    // History visit the original load created/reused (see InputPromptState /
+    // CertificateRequiredState). Carrying these lets the automatic retry
+    // resume that visit instead of dropping its created-flag: without them a
+    // retry that re-prompts is treated as a pre-existing visit on cancel and
+    // leaves a phantom forward entry behind.
+    val historyVisitId: String? = null,
+    val historyCreatedNewEntry: Boolean = false,
+    val resumeAddToHistory: Boolean = true
 ) {
     val remainingSeconds: Int
         get() = ((retryAtMillis - System.currentTimeMillis()) / 1000).coerceAtLeast(0).toInt()

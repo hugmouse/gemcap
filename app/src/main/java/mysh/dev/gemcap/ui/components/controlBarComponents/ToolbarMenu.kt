@@ -2,6 +2,7 @@ package mysh.dev.gemcap.ui.components.controlBarComponents
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Build
@@ -36,7 +37,13 @@ fun ToolbarMenu(
     onHistoryClick: () -> Unit,
     onConsoleClick: () -> Unit,
     onSetAsHomePage: () -> Unit,
-    onSettingsClick: () -> Unit
+    onSettingsClick: () -> Unit,
+    // Compact-only Forward (portrait has no inline forward button unless a
+    // forward visit exists). Trailing with defaults so existing callers
+    // compile unchanged; enabled iff canGoForward. onForward already
+    // exists in the navigation callbacks (FeatureCallbacks.onForward).
+    canGoForward: Boolean = false,
+    onForward: () -> Unit = {}
 ) {
     Box {
         IconButton(onClick = onMenuClick) {
@@ -48,6 +55,17 @@ fun ToolbarMenu(
             onDismissRequest = onMenuDismiss
         ) {
             if (isCompactMode) {
+                DropdownMenuItem(
+                    text = { Text("Forward") },
+                    enabled = canGoForward,
+                    onClick = {
+                        onForward()
+                        onMenuDismiss()
+                    },
+                    leadingIcon = {
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
+                    }
+                )
                 DropdownMenuItem(
                     text = { Text("Find in Page") },
                     onClick = {

@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -27,7 +29,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import mysh.dev.gemcap.domain.InputPromptState
 import mysh.dev.gemcap.util.GeminiUri
@@ -38,38 +39,25 @@ fun InputPromptDialog(
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    // Keyed by the prompt's origin: this dialog state is single-instance, so a
-    // background tab's prompt can replace the visible one in the same slot.
-    // Without the key, typed text (including a masked sensitive password)
-    // would carry over into the replacing prompt and be sent to its tab.
-    // The key() group also scopes the saveable slot below per prompt:
-    // rememberSaveable restoration does not validate its inputs, so without
-    // it a stale saved text (e.g. after process death) could be restored
-    // into a different prompt that reuses this slot.
-    key(promptState.originTabId, promptState.requestGeneration, promptState.targetUrl) {
-        var inputText by rememberSaveable(
-            promptState.originTabId,
-            promptState.requestGeneration,
-            promptState.targetUrl
-        ) {
-            mutableStateOf("")
-        }
-
+    // Keyed by the prompt's unique id (fresh UUID per showInputPrompt call)
+    // plus sensitivity and origin: this dialog state is single-instance, so
+    // a background tab's prompt can replace the visible one in the same
+    // slot. promptId is unique per call, so even a re-prompt reusing the
+    // same origin/generation/target -- and possibly a different sensitivity
+    // -- can never inherit a previous prompt's typed text (e.g. a cancelled
+    // password resurrected as plaintext). The key() group also scopes the
+    // saveable slot below per prompt: rememberSaveable restoration does not
+    // validate its inputs, so without it a stale saved text (e.g. after
+    // process death) could be restored into a different prompt.
+    key(
+        promptState.promptId,
+        promptState.isSensitive,
+        promptState.originTabId,
+        promptState.requestGeneration,
+        promptState.targetUrl
+    ) {
         val focusRequester = remember { FocusRequester() }
         val keyboardController = LocalSoftwareKeyboardController.current
-
-        // Length of the URL exactly as submitInput will build it (same
-        // GeminiUri.buildInputUrl), so percent-encoding inflation counts.
-        val submittedByteLength = remember(promptState.targetUrl, inputText) {
-            runCatching {
-                GeminiUri.buildInputUrl(promptState.targetUrl, inputText)
-                    .toByteArray(Charsets.UTF_8).size
-            }.getOrNull()
-        }
-        val isOverLimit = submittedByteLength != null &&
-            submittedByteLength > GeminiUri.MAX_URI_BYTES
-        val canSubmit = inputText.isNotBlank() && !isOverLimit
-        val submitInput: () -> Unit = { if (canSubmit) onSubmit(inputText) }
 
         // Autofocus on appearing (and again after recreation/rotation).
         LaunchedEffect(Unit) {
@@ -78,74 +66,166 @@ fun InputPromptDialog(
             keyboardController?.show()
         }
 
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = {
-                Text(text = if (promptState.isSensitive) "Sensitive Input Required" else "Input Required")
-            },
-            text = {
-                Column {
-                    if (promptState.promptText.isNotBlank()) {
-                        Text(text = promptState.promptText)
-                        Spacer(modifier = Modifier.height(16.dp))
+        if (promptState.isSensitive) {
+            // Plain remember, deliberately NOT saveable: a typed password
+            // must never enter the saved-state Bundle, and must never be
+            // restored into any later prompt. Accepted trade-off: rotation
+            // or process death discards a typed password; the user retypes.
+            var inputText by remember { mutableStateOf("") }
+            val submittedByteLength =
+                rememberSubmittedByteLength(promptState.targetUrl, inputText)
+            val isOverLimit = submittedByteLength != null &&
+                submittedByteLength > GeminiUri.MAX_URI_BYTES
+            // Fail closed: unnormalizable URLs cannot be submitted.
+            val canSubmit = inputText.isNotBlank() &&
+                submittedByteLength != null && !isOverLimit
+
+            InputPromptDialogChrome(
+                promptState = promptState,
+                canSubmit = canSubmit,
+                onSubmit = { if (canSubmit) onSubmit(inputText) },
+                onDismiss = onDismiss
+            ) {
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
+                    singleLine = true,
+                    isError = isOverLimit || submittedByteLength == null,
+                    visualTransformation = PasswordVisualTransformation(),
+                    label = { Text("Password") },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done
+                    ),
+                    // Done/Enter submits instead of merely hiding the keyboard.
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (canSubmit) onSubmit(inputText) }
+                    ),
+                    supportingText = {
+                        SubmittedByteLengthText(submittedByteLength, isOverLimit)
                     }
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester),
-                        singleLine = true,
-                        isError = isOverLimit,
-                        visualTransformation = if (promptState.isSensitive) {
-                            PasswordVisualTransformation()
-                        } else {
-                            VisualTransformation.None
-                        },
-                        label = { Text(if (promptState.isSensitive) "Password" else "Input") },
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = if (promptState.isSensitive) {
-                                KeyboardType.Password
-                            } else {
-                                KeyboardType.Text
-                            },
-                            imeAction = ImeAction.Done
-                        ),
-                        // Done/Enter submits instead of merely hiding the keyboard.
-                        keyboardActions = KeyboardActions(onDone = { submitInput() }),
-                        supportingText = submittedByteLength?.let { byteLength ->
-                            {
-                                Text(
-                                    text = if (isOverLimit) {
-                                        "URL too long: $byteLength / ${GeminiUri.MAX_URI_BYTES} bytes"
-                                    } else {
-                                        "${GeminiUri.MAX_URI_BYTES - byteLength} bytes remaining" +
-                                            " · $byteLength / ${GeminiUri.MAX_URI_BYTES}"
-                                    },
-                                    color = if (isOverLimit) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                        }
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = submitInput,
-                    enabled = canSubmit
-                ) {
-                    Text("Submit")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismiss) {
-                    Text("Cancel")
-                }
+                )
             }
+        } else {
+            // Saveable TextFieldState (not String state) so cursor/selection
+            // survive rotation instead of resetting to the start.
+            val textFieldState = rememberSaveable(saver = TextFieldState.Saver) {
+                TextFieldState()
+            }
+            val inputText = textFieldState.text.toString()
+            val submittedByteLength =
+                rememberSubmittedByteLength(promptState.targetUrl, inputText)
+            val isOverLimit = submittedByteLength != null &&
+                submittedByteLength > GeminiUri.MAX_URI_BYTES
+            // Fail closed: unnormalizable URLs cannot be submitted.
+            val canSubmit = inputText.isNotBlank() &&
+                submittedByteLength != null && !isOverLimit
+            val submitInput: () -> Unit = {
+                if (canSubmit) onSubmit(textFieldState.text.toString())
+            }
+
+            InputPromptDialogChrome(
+                promptState = promptState,
+                canSubmit = canSubmit,
+                onSubmit = submitInput,
+                onDismiss = onDismiss
+            ) {
+                OutlinedTextField(
+                    state = textFieldState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
+                    label = { Text("Input") },
+                    isError = isOverLimit || submittedByteLength == null,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Text,
+                        imeAction = ImeAction.Done
+                    ),
+                    // Done/Enter submits instead of merely hiding the keyboard.
+                    onKeyboardAction = { submitInput() },
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    supportingText = {
+                        SubmittedByteLengthText(submittedByteLength, isOverLimit)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InputPromptDialogChrome(
+    promptState: InputPromptState,
+    canSubmit: Boolean,
+    onSubmit: () -> Unit,
+    onDismiss: () -> Unit,
+    textField: @Composable () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = if (promptState.isSensitive) "Sensitive Input Required" else "Input Required")
+        },
+        text = {
+            Column {
+                if (promptState.promptText.isNotBlank()) {
+                    Text(text = promptState.promptText)
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+                textField()
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onSubmit,
+                enabled = canSubmit
+            ) {
+                Text("Submit")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+// Byte length of the URL exactly as submitted on the wire:
+// buildInputUrl(target, input) normalized the way GeminiClient.normalizeUrl
+// does (empty path -> "/", fragment dropped, toASCIIString() expansion), so
+// percent-encoding inflation counts at its true wire size. Null when the
+// URL cannot be normalized (malformed target, non-gemini scheme, no host);
+// callers fail closed (submit disabled) in that case.
+@Composable
+private fun rememberSubmittedByteLength(targetUrl: String, inputText: String): Int? =
+    remember(targetUrl, inputText) {
+        runCatching { GeminiUri.buildInputUrl(targetUrl, inputText) }
+            .getOrNull()
+            ?.let { GeminiUri.normalizedWireUrl(it) }
+            ?.toByteArray(Charsets.UTF_8)?.size
+    }
+
+@Composable
+private fun SubmittedByteLengthText(byteLength: Int?, isOverLimit: Boolean) {
+    if (byteLength == null) {
+        Text(
+            text = "Invalid URL",
+            color = MaterialTheme.colorScheme.error
+        )
+    } else if (isOverLimit) {
+        Text(
+            text = "URL too long: $byteLength / ${GeminiUri.MAX_URI_BYTES} bytes",
+            color = MaterialTheme.colorScheme.error
+        )
+    } else {
+        Text(
+            text = "${GeminiUri.MAX_URI_BYTES - byteLength} bytes remaining" +
+                " · $byteLength / ${GeminiUri.MAX_URI_BYTES}",
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

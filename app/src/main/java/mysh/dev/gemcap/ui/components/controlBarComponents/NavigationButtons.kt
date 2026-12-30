@@ -38,5 +38,16 @@ fun NavigationButtons(
         IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Default.Refresh, contentDescription = "Refresh")
         }
+    } else if (canGoForward) {
+        // Compact/portrait: no room for an always-on Forward. At 360dp the
+        // fixed buttons (Home, +, tab counter, overflow = 4x48dp) plus row
+        // padding already leave the address bar ~160dp, most of which its
+        // leading lock button eats; a permanent Forward would cut that to
+        // ~112dp. Show it only when actionable (the state where it is
+        // needed, right after going Back), and omit it otherwise. The
+        // overflow menu's Forward item is the always-present path.
+        IconButton(onClick = onForward, enabled = canGoForward, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Forward")
+        }
     }
 }

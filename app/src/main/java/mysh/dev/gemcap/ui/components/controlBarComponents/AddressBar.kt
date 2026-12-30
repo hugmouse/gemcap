@@ -1,5 +1,6 @@
 package mysh.dev.gemcap.ui.components.controlBarComponents
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -28,6 +29,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -101,8 +103,11 @@ fun AddressBar(
     }
     // Deliberately NOT saveable: on rotation the focus system clears focus
     // during teardown before the saved-state snapshot, so a saveable focus
-    // flag restores as false. Nothing may depend on its restored value;
-    // draft survival below is keyed only on (url, lastSyncedUrl).
+    // flag would restore as false whether or not the field was genuinely
+    // being edited at save time -- the two cases are indistinguishable after
+    // recreation. Nothing may depend on its restored value (the live value
+    // in this composition drives the BackHandler below); draft survival is
+    // keyed only on (url, lastSyncedUrl).
     var isFocused by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
 
@@ -111,30 +116,32 @@ fun AddressBar(
     // "focus was lost during teardown" (see sync effect below).
     var lastSyncedUrl by rememberSaveable { mutableStateOf(url) }
 
-    // A restored draft (text diverging from the last synced url) can only
-    // come from typing while focused — the sync below is the only other
-    // writer. Computed once, from restored saveables that focus teardown
-    // cannot mutate, so it reliably detects "was editing" across rotation.
-    val shouldRestoreFocus = remember {
-        textFieldState.text.toString() != lastSyncedUrl
-    }
-    // Focus regained via the restore request below must not select-all:
-    // keep the restored cursor (at the end, as typed).
-    var suppressSelectAllOnRestore by remember { mutableStateOf(shouldRestoreFocus) }
+    // No auto-refocus on recreation: a restored draft diverging from
+    // lastSyncedUrl may be a blur-kept draft (user had already left the
+    // field before rotation), not a live edit, and teardown focus-clearing
+    // (see isFocused above) makes the two indistinguishable. Prefer no
+    // spontaneous keyboard/focus steal: the draft text and selection are
+    // restored by TextFieldState.Saver, and the user taps to resume editing.
 
-    // Focus itself is not restored across activity recreation; re-request
-    // it when a draft was being edited.
-    LaunchedEffect(Unit) {
-        if (shouldRestoreFocus) {
-            withFrameNanos {}
-            focusRequester.requestFocus()
-        }
+    // One-shot consumption of external edit requests. The counter lives in
+    // BrowserScaffold (saveable) and is passed through ControlBar's
+    // key(tabId, navigationGeneration), so this field remounts on every
+    // navigation/tab switch with whatever stale value the counter holds.
+    // lastHandled initializes to the first value this slot ever sees (or
+    // the restored value after recreation), so initial composition with a
+    // stale non-zero counter does NOT fire; only a later increment --
+    // including while already focused -- fires exactly once, then is
+    // recorded handled before any remount can replay it.
+    var lastHandledFocusRequest by rememberSaveable {
+        mutableIntStateOf(focusRequest)
     }
 
     // External edit request: focus the field with the current text selected.
     // (The focus-gain effect below also selects all; doing it here too covers
     // the already-focused case, where no focus transition happens.)
     LaunchedEffect(focusRequest) {
+        if (focusRequest == lastHandledFocusRequest) return@LaunchedEffect
+        lastHandledFocusRequest = focusRequest
         if (focusRequest == 0) return@LaunchedEffect
         withFrameNanos {}
         focusRequester.requestFocus()
@@ -161,16 +168,36 @@ fun AddressBar(
         lastSyncedUrl = url
     }
 
-    // Select all on genuine focus gain (runs after internal focus
-    // handling). The restore-driven regain after recreation is exempt
-    // (flag above): there, keep the restored cursor position.
+    // Select all on genuine focus gain (runs after internal focus handling).
     LaunchedEffect(isFocused) {
         if (!isFocused) return@LaunchedEffect
-        if (suppressSelectAllOnRestore) {
-            suppressSelectAllOnRestore = false
-        } else {
-            textFieldState.edit { selectAll() }
+        textFieldState.edit { selectAll() }
+    }
+
+    // Back while editing cancels the edit instead of navigating history.
+    // A visible IME consumes the first Back itself (hiding the keyboard,
+    // field still focused); this fires on the next Back with the IME hidden:
+    // clear focus, restore the displayed URL text, dismiss suggestions.
+    // Precedence: registered here, after BrowserScreen's history/search
+    // BackHandler in composition order, so it wins while focused; surfaces
+    // composed later (tab switcher, panel screens, dialogs/popups, which
+    // dispatch Back to their own window first) still close ahead of it.
+    // While in-page search is active this field is not composed at all, so
+    // search-back behavior is untouched.
+    BackHandler(enabled = isFocused) {
+        // Clear focus first: blur dismisses suggestions, and the restore
+        // below then happens while unfocused so the text snapshot flow does
+        // not forward the restored URL as a fresh edit. The sync effect
+        // above converges on the same text on blur; setting lastSyncedUrl
+        // keeps the restored text as the kept draft.
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        textFieldState.edit {
+            replace(0, length, url)
+            selection = TextRange(url.length)
         }
+        lastSyncedUrl = url
+        onSuggestionsDismiss()
     }
 
     LaunchedEffect(textFieldState) {

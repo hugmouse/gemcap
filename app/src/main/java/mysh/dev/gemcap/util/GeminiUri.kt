@@ -43,6 +43,30 @@ object GeminiUri {
     // TODO: building URIs this way feels fragile, needs testing before
     // pushing into google app store
 
+    // The URL exactly as GeminiClient puts it on the wire: mirrors the
+    // private GeminiClient.normalizeUrl step for step (gemini scheme +
+    // hostname required, raw authority kept, empty path becomes "/",
+    // fragment dropped, URI.toASCIIString() expansion applied). KEEP IN
+    // SYNC with GeminiClient.normalizeUrl -- it is duplicated here because
+    // GeminiClient owns the throwing/length-checking version; this one
+    // returns null instead of throwing so UI code can fail closed.
+    fun normalizedWireUrl(url: String): String? {
+        return try {
+            val uri = URI(url)
+            if (!"gemini".equals(uri.scheme, ignoreCase = true) || uri.host == null) {
+                return null
+            }
+            // Keep escaped query and path bytes intact on the wire.
+            URI(buildString {
+                append("gemini://").append(uri.rawAuthority)
+                append(uri.rawPath?.ifEmpty { "/" } ?: "/")
+                uri.rawQuery?.let { append('?').append(it) }
+            }).toASCIIString()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     fun buildInputUrl(targetUrl: String, userInput: String): String {
         val encodedInput = encodeQueryComponent(userInput)
         if (targetUrl.contains("%s")) {
