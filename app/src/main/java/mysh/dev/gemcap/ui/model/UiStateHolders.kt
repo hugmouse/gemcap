@@ -73,7 +73,10 @@ data class DialogState(
     val identityUsage: IdentityUsageState? = null,
     val backoff: BackoffState? = null,
     val downloadMessage: String? = null,
-    val showIdentityImport: Boolean = false
+    val showIdentityImport: Boolean = false,
+    // True while RSA generation runs: dialog stays open busy, duplicate
+    // submissions are ignored.
+    val isGeneratingIdentity: Boolean = false
 )
 
 /**

@@ -157,16 +157,15 @@ class CertificateManager(
         // now. Generation is asynchronous: re-reading the global dialog state
         // (or the active tab) on completion could apply the new identity to a
         // different tab's request.
+        if (getDialogState().isGeneratingIdentity) return
         val pendingAtStart = getDialogState().certificateRequired
         val effectiveTabId = pendingAtStart?.originTabId ?: originTabId
         val effectiveGeneration = pendingAtStart?.requestGeneration ?: requestGeneration
 
-        updatePanelState(
-            getPanelState().copy(
-                showCertificateGeneration = false,
-                showIdentityMenu = false
-            )
-        )
+        // Keep the generation dialog open (busy) until generation finishes;
+        // only the identity menu sheet closes now.
+        updatePanelState(getPanelState().copy(showIdentityMenu = false))
+        updateDialogState(getDialogState().copy(isGeneratingIdentity = true))
 
         scope.launch {
             try {
@@ -178,6 +177,8 @@ class CertificateManager(
                     certGenerator.generateCertificate(params)
                 }
                 refresh()
+                updateDialogState(getDialogState().copy(isGeneratingIdentity = false))
+                dismissGenerationDialog()
 
                 // If we were in a cert-required flow, auto-select the new cert,
                 // but only if that same request is still pending.
@@ -196,8 +197,11 @@ class CertificateManager(
                     }
                 }
             } catch (e: CancellationException) {
+                updateDialogState(getDialogState().copy(isGeneratingIdentity = false))
                 throw e
             } catch (e: Exception) {
+                updateDialogState(getDialogState().copy(isGeneratingIdentity = false))
+                dismissGenerationDialog()
                 Log.e("CertificateManager", "Failed to generate identity", e)
                 onError(
                     GeminiError(

@@ -151,7 +151,8 @@ fun DialogOrchestrator(
     if (panelState.showCertificateGeneration) {
         IdentityGenerationDialog(
             onGenerate = { callbacks.onGenerateIdentity(it) },
-            onCancel = { callbacks.onDismissCertificateGeneration() }
+            onCancel = { callbacks.onDismissCertificateGeneration() },
+            isGenerating = dialogState.isGeneratingIdentity
         )
     }
 

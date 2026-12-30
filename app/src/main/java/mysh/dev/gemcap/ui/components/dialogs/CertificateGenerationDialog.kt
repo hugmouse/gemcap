@@ -29,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -42,7 +43,8 @@ import mysh.dev.gemcap.network.IdentityParams
 @Composable
 fun IdentityGenerationDialog(
     onGenerate: (IdentityParams) -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    isGenerating: Boolean = false
 ) {
     // Saveable so rotation preserves everything typed/selected here.
     // None of these fields are secrets, so the saved-state Bundle is safe.
@@ -58,13 +60,17 @@ fun IdentityGenerationDialog(
     val isValid = commonName.isNotBlank()
 
     AlertDialog(
-        onDismissRequest = onCancel,
+        onDismissRequest = { if (!isGenerating) onCancel() },
         title = {
             Text("New Identity")
         },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState())
+                // Cap content height so the dialog card stays on-screen in
+                // landscape (measured clipped at the bottom edge there).
+                modifier = Modifier
+                    .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.75).dp)
+                    .verticalScroll(rememberScrollState())
             ) {
                 Text(
                     text = "Create a new identity for Gemini authentication.",
@@ -74,7 +80,8 @@ fun IdentityGenerationDialog(
 
                 OutlinedTextField(
                     value = commonName,
-                    onValueChange = { commonName = it },
+                    // RFC 5280 ub-common-name is 64 characters.
+                    onValueChange = { commonName = it.take(64) },
                     label = { Text("Common Name *") },
                     placeholder = { Text("e.g., My Identity") },
                     singleLine = true,
@@ -184,13 +191,13 @@ fun IdentityGenerationDialog(
                         )
                     )
                 },
-                enabled = isValid
+                enabled = isValid && !isGenerating
             ) {
-                Text("Create")
+                Text(if (isGenerating) "Generating..." else "Create")
             }
         },
         dismissButton = {
-            TextButton(onClick = onCancel) {
+            TextButton(onClick = onCancel, enabled = !isGenerating) {
                 Text("Cancel")
             }
         }
