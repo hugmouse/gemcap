@@ -1,5 +1,7 @@
 package mysh.dev.gemcap.ui.components.dialogs
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +13,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
@@ -22,10 +26,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -50,12 +55,11 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import mysh.dev.gemcap.domain.InputPromptState
 import mysh.dev.gemcap.util.GeminiUri
 
@@ -136,7 +140,17 @@ fun InputPromptDialog(
                     singleLine = true,
                     isError = isOverLimit || submittedByteLength == null,
                     visualTransformation = PasswordVisualTransformation(),
-                    label = { Text("Password") },
+                    // Borderless like Lagrange's prompt sheet: the server
+                    // prompt text above the field acts as its label.
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        errorBorderColor = Color.Transparent,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        errorContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent
+                    ),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
                         imeAction = ImeAction.Done
@@ -205,15 +219,35 @@ fun InputPromptDialog(
                         .fillMaxWidth()
                         .focusRequester(focusRequester)
                         .then(if (compactField) Modifier.height(40.dp) else Modifier),
-                    label = { Text("Input") },
+                    // Borderless like Lagrange's prompt sheet (see the
+                    // sensitive branch): prompt text above is the label.
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        errorBorderColor = Color.Transparent,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        errorContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent
+                    ),
                     isError = isOverLimit || submittedByteLength == null,
+                    // Multiline like Lagrange's prompt sheet: long text wraps
+                    // and stays visible, and Enter inserts a newline instead
+                    // of submitting (Submit button sends). Line breaks are
+                    // optional — single-line prompts simply never press
+                    // Enter. Newlines percent-encode to %0A on the wire via
+                    // buildInputUrl, so servers that decode the query in
+                    // full render them as paragraph breaks; the byte
+                    // counter above counts that true wire size. Sensitive
+                    // prompts above stay single-line (codes/passwords).
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Text,
-                        imeAction = ImeAction.Done
+                        imeAction = ImeAction.Default
                     ),
-                    // Done/Enter submits instead of merely hiding the keyboard.
-                    onKeyboardAction = { submitInput() },
-                    lineLimits = TextFieldLineLimits.SingleLine,
+                    lineLimits = TextFieldLineLimits.MultiLine(
+                        minHeightInLines = 1,
+                        maxHeightInLines = 6
+                    ),
                     // Tiny landscape heights render the counter as a pinned
                     // row under the height-capped field instead (see Chrome).
                     supportingText = if (compactField) null else supportingText
@@ -272,221 +306,127 @@ private fun InputPromptDialogChrome(
     isOverLimit: Boolean,
     textField: @Composable (compactField: Boolean) -> Unit
 ) {
-    val configuration = LocalConfiguration.current
-    val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
-    if (isLandscape) {
-        LandscapeInputPromptDialog(
-            promptState = promptState,
-            canSubmit = canSubmit,
-            onSubmit = onSubmit,
-            onDismiss = onDismiss,
-            submittedByteLength = submittedByteLength,
-            isOverLimit = isOverLimit,
-            textField = textField
-        )
-    } else {
-        // Portrait (unchanged): default floating AlertDialog centered on
-        // screen with the keyboard below it; the scroll column only kicks
-        // in for over-long prompt text.
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = {
-                Text(text = if (promptState.isSensitive) "Sensitive Input Required" else "Input Required")
-            },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    if (promptState.promptText.isNotBlank()) {
-                        Text(text = promptState.promptText)
-                        Spacer(modifier = Modifier.height(16.dp))
-                    }
-                    textField(false)
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = onSubmit,
-                    enabled = canSubmit
-                ) {
-                    Text("Submit")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismiss) {
-                    Text("Cancel")
-                }
-            }
-        )
+    // In-content bottom sheet (Lagrange-style, incl. its iOS layout):
+    // rendered inside the activity window instead of a separate
+    // Dialog window, so IME insets lift it above the keyboard in
+    // both orientations and there is no window-pan clipping in
+    // landscape. The host Box fills the content area; imePadding
+    // shrinks its measured height to the above-keyboard space
+    // (with adjustResize the window already shrinks and the inset
+    // reports 0). Layout mirrors Lagrange's prompt sheet: a header
+    // row pinned at the sheet top (Cancel left, Submit right, tiny
+    // tier counter centred between them), the server prompt text
+    // below it, then the borderless field. Height tiers by the
+    // measured above-keyboard height shrink paddings/type/field
+    // height so everything fits without scrolling whenever the
+    // space allows; below that, prompt text scrolls while the
+    // header row and field stay pinned. Back dismisses via
+    // BackHandler (registered after the screen/address handlers,
+    // so it wins while the sheet is up); scrim tap also dismisses.
+    BackHandler { onDismiss() }
+    val sheetTitle = promptState.promptText.ifBlank {
+        if (promptState.isSensitive) "Sensitive input required" else "Input required"
     }
-}
-
-// Landscape dialog: full-window Dialog instead of AlertDialog.
-//
-// Mechanism (verified in ui-android 1.10.4 AndroidDialog.android.kt):
-// decorFitsSystemWindows=false + usePlatformDefaultWidth=false makes
-// DialogLayout set the window MATCH_PARENT wide (updateProperties) and
-// MATCH_PARENT tall when content exceeds the offered height
-// (internalOnMeasure). Its onApplyWindowInsets/insetValue only returns
-// the insets UNCHANGED (full IME inset propagated into the composition)
-// when the dialog root child fills the window (all edge margins 0); a
-// wrap-content, centered root gets the IME inset reduced by the space
-// below it, which is why imePadding() on a wrap AlertDialog failed to
-// lift content above the keyboard. So here the root is
-// Box(fillMaxSize().windowInsetsPadding(safeDrawing)) -- safeDrawing =
-// systemBars + ime + cutout -- giving a content area exactly above the
-// keyboard on every API level: adjust-nothing (>=31) relies on that
-// inset padding, adjust-resize (<31) shrinks the MATCH_PARENT window
-// above the IME instead and the IME inset then reports 0. The card is
-// centered in that area; internally, title+prompt live in a weighted
-// scroll column while field (+counter) and Cancel/Submit are pinned
-// below it, with paddings/type/button/field heights tiered by the
-// measured available height so everything fits without scrolling
-// whenever the above-keyboard space allows it.
-@Composable
-private fun LandscapeInputPromptDialog(
-    promptState: InputPromptState,
-    canSubmit: Boolean,
-    onSubmit: () -> Unit,
-    onDismiss: () -> Unit,
-    submittedByteLength: Int?,
-    isOverLimit: Boolean,
-    textField: @Composable (compactField: Boolean) -> Unit
-) {
-    val titleText = if (promptState.isSensitive) "Sensitive Input Required" else "Input Required"
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            decorFitsSystemWindows = false,
-            usePlatformDefaultWidth = false
-        )
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            // Tap-outside scrim. With a full-window root, DialogWrapper's
-            // isInsideContent() (root-child bounds) always reports taps as
-            // inside, so its click-outside dismiss never fires; dismiss
-            // from this layer instead. The card consumes its own taps via
-            // a Main-pass pointerInput on the Surface (children process
-            // their events first, this only stops taps reaching the scrim).
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onDismiss() }
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing),
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .widthIn(max = 560.dp)
-                        .fillMaxWidth()
-                        .semantics { paneTitle = titleText }
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Main)
-                                    event.changes.forEach { it.consume() }
-                                }
-                            }
-                        },
-                    shape = AlertDialogDefaults.shape,
-                    color = AlertDialogDefaults.containerColor,
-                    tonalElevation = AlertDialogDefaults.TonalElevation
-                ) {
-                    BoxWithConstraints {
-                        // Height tiers for the measured above-keyboard area.
-                        // Normal fits everything at >=260dp; compact shrinks
-                        // paddings/title/gaps (fits ~190dp); tiny additionally
-                        // caps the field at 40dp with the counter inline in
-                        // the pinned button row and 36dp buttons (pinned
-                        // total ~84dp incl. container padding; everything
-                        // incl. title+prompt ~128dp), below which title+prompt
-                        // go to the weighted scroll column.
-                        val tiny = maxHeight < 150.dp
-                        val compact = maxHeight < 260.dp
-                        val containerHorizontalPadding =
-                            when { tiny -> 12.dp; compact -> 16.dp; else -> 24.dp }
-                        val containerVerticalPadding =
-                            when { tiny -> 4.dp; compact -> 8.dp; else -> 24.dp }
-                        val sectionGap =
-                            when { tiny -> 2.dp; compact -> 6.dp; else -> 16.dp }
-                        val titleStyle = when {
-                            tiny -> MaterialTheme.typography.titleSmall
-                            compact -> MaterialTheme.typography.titleMedium
-                            else -> MaterialTheme.typography.headlineSmall
-                        }
-                        Column(
-                            modifier = Modifier.padding(
-                                horizontal = containerHorizontalPadding,
-                                vertical = containerVerticalPadding
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .verticalScroll(rememberScrollState())
-                            ) {
-                                Text(
-                                    text = titleText,
-                                    style = titleStyle,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(modifier = Modifier.height(sectionGap))
-                                if (promptState.promptText.isNotBlank()) {
-                                    Text(
-                                        text = promptState.promptText,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.height(sectionGap))
-                                }
-                            }
-                            textField(tiny)
-                            Row(
-                                modifier = Modifier.align(Alignment.End),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (tiny) {
-                                    // Counter inline at the row's start in the
-                                    // tiny tier (the capped field above has no
-                                    // supporting-text slot); same row height as
-                                    // the buttons, so the pinned total stays
-                                    // ~84dp including container padding.
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(start = 16.dp)
-                                    ) {
-                                        SubmittedByteLengthText(
-                                            byteLength = submittedByteLength,
-                                            isOverLimit = isOverLimit,
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
-                                    }
-                                }
-                                TextButton(
-                                    onClick = onDismiss,
-                                    modifier = if (tiny) Modifier.height(36.dp) else Modifier
-                                ) {
-                                    Text("Cancel")
-                                }
-                                TextButton(
-                                    onClick = onSubmit,
-                                    enabled = canSubmit,
-                                    modifier = if (tiny) Modifier.height(36.dp) else Modifier
-                                ) {
-                                    Text("Submit")
-                                }
-                            }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.32f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() }
+        )
+        val tiny = maxHeight < 150.dp
+        val compact = maxHeight < 260.dp
+        val containerHorizontalPadding =
+            when { tiny -> 12.dp; compact -> 16.dp; else -> 24.dp }
+        val containerVerticalPadding =
+            when { tiny -> 12.dp; compact -> 16.dp; else -> 24.dp }
+        val sectionGap =
+            when { tiny -> 6.dp; compact -> 10.dp; else -> 16.dp }
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
+                .semantics { paneTitle = sheetTitle }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            event.changes.forEach { it.consume() }
                         }
                     }
+                },
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            color = AlertDialogDefaults.containerColor,
+            tonalElevation = AlertDialogDefaults.TonalElevation
+        ) {
+            Column(
+                modifier = Modifier.padding(
+                    horizontal = containerHorizontalPadding,
+                    vertical = containerVerticalPadding
+                )
+            ) {
+                // Header row (Lagrange: Cancel left, Send right).
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = if (tiny) Modifier.height(36.dp) else Modifier
+                    ) {
+                        Text("Cancel")
+                    }
+                    if (tiny) {
+                        // Counter centred in the header row in the tiny
+                        // tier (the capped field below has no
+                        // supporting-text slot).
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SubmittedByteLengthText(
+                                byteLength = submittedByteLength,
+                                isOverLimit = isOverLimit,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    TextButton(
+                        onClick = onSubmit,
+                        enabled = canSubmit,
+                        modifier = if (tiny) Modifier.height(36.dp) else Modifier
+                    ) {
+                        Text("Submit", fontWeight = FontWeight.SemiBold)
+                    }
                 }
+                Spacer(modifier = Modifier.height(sectionGap))
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    if (promptState.promptText.isNotBlank()) {
+                        Text(
+                            text = promptState.promptText,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(sectionGap))
+                    }
+                }
+                textField(tiny)
             }
         }
     }
