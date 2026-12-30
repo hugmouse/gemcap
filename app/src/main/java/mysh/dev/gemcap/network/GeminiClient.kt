@@ -263,8 +263,14 @@ class GeminiClient(
             // preceded the request flush; attempt == 1 ensures it only ever
             // causes attempt 2 (never a timeout-caused attempt 3), and the
             // counter caps timeout-caused retries at MAX_TIMEOUT_RETRIES.
+            // A queryless request cannot be a status-10 form submit (those
+            // always carry a query), and a plain GET is idempotent, so a
+            // read-phase timeout/EOF on one is also retried once despite
+            // the marker: the request may be re-sent safely.
+            val queryless = !url.substringBefore('#').contains('?')
             val useTimeoutRetry = !useSslRetry && !sensitive && attempt == 1 &&
-                timeoutRetriesUsed < MAX_TIMEOUT_RETRIES && error.isPreRequestFailure &&
+                timeoutRetriesUsed < MAX_TIMEOUT_RETRIES &&
+                (error.isPreRequestFailure || queryless) &&
                 isOneTimeRetryableFailure(exception)
             if (!useSslRetry && !useTimeoutRetry) {
                 return result
