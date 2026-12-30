@@ -19,6 +19,7 @@ import mysh.dev.gemcap.domain.ClientCertificate
 import mysh.dev.gemcap.domain.GeminiError
 import mysh.dev.gemcap.domain.IdentityUsage
 import mysh.dev.gemcap.domain.ServerCertInfo
+import mysh.dev.gemcap.domain.UsageType
 import mysh.dev.gemcap.network.CertificateGenerator
 import mysh.dev.gemcap.network.IdentityParams
 import mysh.dev.gemcap.ui.model.CertificateState
