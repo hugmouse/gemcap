@@ -4,7 +4,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.DropdownMenu
@@ -46,12 +45,13 @@ fun LinkContent(
     // DisableSelection keeps link texts out of the page-wide SelectionContainer:
     // unregistered Text gets no selection gesture/toolbar, so a long-press
     // shows only the link menu below. Non-link items stay selectable.
-    // Full-width, min-48dp row so taps beside/above/below the glyphs also hit.
+    // Full-width row so taps beside the glyphs also hit, but height wraps
+    // the text instead of a 48dp minimum: link-dense pages (e.g. BBS) stay
+    // at Lagrange-like compact density instead of ~54dp row pitch.
     DisableSelection {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .combinedClickable(
                     // No Role.Link in this Compose version; click labels are
