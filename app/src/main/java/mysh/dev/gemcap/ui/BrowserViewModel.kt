@@ -1,5 +1,6 @@
 package mysh.dev.gemcap.ui
 
+import android.app.Activity
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -96,6 +97,7 @@ import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URISyntaxException
 import java.net.UnknownHostException
+import java.nio.charset.Charset
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLException
 
@@ -275,6 +277,63 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private fun currentLoadGeneration(tabId: String): Long = loadGenerations[tabId] ?: 0L
 
+    // Incremented on every user-initiated embedded-media play/load action.
+    // A background download completion captures it at enqueue time and only
+    // auto-plays when it still matches, so a completion can never override a
+    // newer play/load decision (or the user having left the tab).
+    private var playGeneration: Long = 0
+
+    // Whether the shared player currently holds a VIDEO item (set at every
+    // VM play call site, which knows the item's mime type). Audio keeps
+    // playing in the background; video pauses on process ON_STOP below.
+    private var currentPlaybackIsVideo: Boolean = false
+
+    private fun releasePlayer() {
+        playerManager.release()
+        currentPlaybackIsVideo = false
+    }
+
+    private fun isCurrentPlaybackVideo(): Boolean {
+        if (currentPlaybackIsVideo) return true
+        val key = playerManager.currentMediaKey ?: return false
+        val tabId = key.substringBefore(":")
+        val itemId = key.substringAfter(":").toIntOrNull() ?: return false
+        val item = tabManager.tabs.find { it.id == tabId }
+            ?.content?.filterIsInstance<GeminiContent.EmbeddedMedia>()
+            ?.firstOrNull { it.id == itemId } ?: return false
+        return item.mimeType.startsWith("video/")
+    }
+
+    // Process-level stop detection (the ON_STOP equivalent) without any
+    // composition-lifecycle dependency: when the last started activity
+    // stops, the app is backgrounded, so pause video (never audio). The
+    // started-count keeps a rotation (old activity stopped after the new
+    // one started) from counting as a background stop.
+    private var startedActivityCount: Int = 0
+
+    private val activityLifecycleCallbacks =
+        object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                startedActivityCount++
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                startedActivityCount--
+                if (startedActivityCount <= 0) {
+                    startedActivityCount = 0
+                    if (isCurrentPlaybackVideo()) {
+                        playerManager.player?.takeIf { it.isPlaying }?.pause()
+                    }
+                }
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }
+
     /**
      * Forward entries truncated by a fresh navigation's eager addToHistory,
      * kept so cancelling the resulting prompt/cert dialog can restore them
@@ -401,6 +460,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val restoredTabSession = settingsRepository.tabSession
 
     init {
+        // Per-tab prompt ownership: DialogManager surfaces a prompt
+        // immediately only when it belongs to the tab active right now.
+        dialogManager.activeTabIdProvider = { activeTab?.id }
+        // Pause video (never audio) when the whole app backgrounds, even if
+        // no video card is composed; registered here so it does not depend
+        // on any card's composition-lifecycle effect.
+        getApplication<Application>().registerActivityLifecycleCallbacks(activityLifecycleCallbacks)
         historyManager.refresh()
         // Recover titles for sessions written before history entries included a title.
         val historyTitles = historyManager.history
@@ -447,17 +513,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        getApplication<Application>().unregisterActivityLifecycleCallbacks(activityLifecycleCallbacks)
         logcatReader.stop()
-        playerManager.release()
+        releasePlayer()
         // Clean up temp media files
         File(getApplication<Application>().cacheDir, "media").deleteRecursively()
     }
 
+    /** Temp files backing embedded media in [content] (not yet deleted). */
+    private fun tempMediaFilePaths(content: ImmutableList<GeminiContent>): List<String> =
+        content.filterIsInstance<GeminiContent.EmbeddedMedia>()
+            .mapNotNull { it.dataFilePath }
+
+    private fun deleteTempMediaFiles(paths: Collection<String>) {
+        paths.forEach { path -> runCatching { File(path).delete() } }
+    }
+
     /** Delete any temp files backing embedded media in the given tab's current content. */
     private fun cleanupTempMediaFiles(tab: TabState) {
-        tab.content.filterIsInstance<GeminiContent.EmbeddedMedia>()
-            .mapNotNull { it.dataFilePath }
-            .forEach { File(it).delete() }
+        deleteTempMediaFiles(tempMediaFilePaths(tab.content))
     }
 
     private fun reloadRestoredTabs() {
@@ -489,6 +563,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun addNewTab() {
         dismissTabTransientState()
         tabManager.addNewTab()
+        activeTab?.id?.let { dialogManager.promotePendingPromptForTab(it) }
         loadPage(addToHistory = true)
     }
 
@@ -506,6 +581,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (dialogManager.getInputPrompt()?.originTabId == tabId) {
             dialogManager.dismissInputPrompt()
         }
+        dialogManager.clearPendingInputPromptForTab(tabId)
         if (dialogState.certificateRequired?.originTabId == tabId) {
             certificateManager.dismissCertificateRequired()
         }
@@ -517,7 +593,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         cancelEmbeddedMediaJobsForTab(tabId)
         if (playerManager.currentMediaKey?.startsWith("${tabId}:") == true) {
-            playerManager.release()
+            releasePlayer()
         }
         tabManager.tabs.find { it.id == tabId }?.let { cleanupTempMediaFiles(it) }
         tabManager.closeTab(tabId)
@@ -525,6 +601,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             loadPage(addToHistory = true)
         } else if (closingActiveTab) {
             loadActiveTabIfNeeded()
+            activeTab?.id?.let { dialogManager.promotePendingPromptForTab(it) }
         }
     }
 
@@ -532,6 +609,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (tabId != activeTabId) dismissTabTransientState()
         tabManager.selectTab(tabId)
         loadActiveTabIfNeeded()
+        dialogManager.promotePendingPromptForTab(tabId)
     }
 
     private fun loadActiveTabIfNeeded() {
@@ -702,6 +780,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     tab.getCachedPage(promptUrl)?.serverCertInfo
                 )
                 tab.updateUrl(promptUrl)
+                // This branch commits a replacement (cancelled-error) display,
+                // so the old page's temp media files are no longer referenced.
+                deleteTempMediaFiles(tempMediaFilePaths(tab.content))
                 tab.content = persistentListOf()
                 tab.rawBody = null
                 tab.error = GeminiError(
@@ -805,20 +886,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
-        val result = DownloadUtils.saveToDownloads(
-            context = getApplication(),
-            data = state.data,
-            fileName = state.fileName,
-            mimeType = state.mimeType
-        )
-
-        val app = getApplication<Application>()
-        dialogManager.setDownloadMessage(
-            result.fold(
-                onSuccess = { app.getString(R.string.download_saved, it) },
-                onFailure = { app.getString(R.string.download_failed, it.message ?: it.toString()) }
+        // Save off the main thread (mirrors embedded-media downloads); the
+        // snackbar message is still posted on Main afterwards, in order.
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                DownloadUtils.saveToDownloads(
+                    context = getApplication(),
+                    data = state.data,
+                    fileName = state.fileName,
+                    mimeType = state.mimeType
+                )
+            }
+            val app = getApplication<Application>()
+            dialogManager.setDownloadMessage(
+                result.fold(
+                    onSuccess = { app.getString(R.string.download_saved, it) },
+                    onFailure = { app.getString(R.string.download_failed, it.message ?: it.toString()) }
+                )
             )
-        )
+        }
     }
 
     fun dismissDownloadPrompt() = dialogManager.dismissDownloadPrompt()
@@ -852,7 +938,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             url = entry.url.trim().ifBlank { settingsManager.getHomePage() },
                             scrollIndex = entry.scrollPosition.firstVisibleItemIndex,
                             scrollOffset = entry.scrollPosition.firstVisibleItemScrollOffset,
-                            title = entry.title ?: tab.getPageTitle(entry.url)
+                            title = entry.title ?: tab.getPageTitle(entry.url),
+                            recordedGlobally = entry.recordedGlobally
                         )
                     },
                     currentIndex = window.currentIndex.coerceIn(0, window.entries.lastIndex)
@@ -1085,6 +1172,43 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Charset from a `; charset=` meta parameter, UTF-8 on any problem. */
+    private fun charsetFromMeta(metaLower: String): Charset {
+        val charsetParam = metaLower.split(";").drop(1)
+            .firstOrNull { it.trim().startsWith("charset=") }
+            ?.substringAfter("=")
+            ?.trim()
+            ?.trim('"')
+        if (charsetParam.isNullOrBlank()) return Charsets.UTF_8
+        return try {
+            Charset.forName(charsetParam)
+        } catch (_: Exception) {
+            Charsets.UTF_8
+        }
+    }
+
+    /**
+     * Record [url] in global history on this visit's first successful
+     * display: always when the load added to history, otherwise when the
+     * visit was never recorded (background-tab activation loads and Try
+     * Again reloads after a failed first visit, both addToHistory=false).
+     * Marks the visit so ordinary refreshes of an already-recorded visit
+     * are not recorded again. about: URLs are excluded by HistoryManager.
+     */
+    private fun recordGlobalHistoryOnFirstSuccess(
+        tab: TabState,
+        url: String,
+        addToHistory: Boolean,
+        historyVisit: HistoryAddition?
+    ) {
+        val visit = historyVisit?.let { tab.historyVisitById(it.visitId) }
+            ?: tab.currentHistoryVisitId()?.let { tab.historyVisitById(it) }
+        if (addToHistory || (visit != null && !visit.recordedGlobally)) {
+            historyManager.record(url, tab.title)
+            visit?.recordedGlobally = true
+        }
+    }
+
     private suspend fun handleSuccess(
         result: FetchResult.Success,
         tab: TabState,
@@ -1096,7 +1220,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     ) {
         val response = result.response
         val finalUrl = result.finalUrl
-        val mimeType = response.meta.lowercase().split(";").first().trim()
+        val metaLower = response.meta.lowercase()
+        val mimeType = metaLower.split(";").first().trim()
 
         // Decode/parse off the main thread, before mutating tab state, so a load that is
         // superseded while parsing can be discarded without touching the current page.
@@ -1106,7 +1231,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             null
         }
         val preparedTextBody = if (preparedGemtext == null && mimeType.startsWith("text/")) {
-            withContext(Dispatchers.Default) { response.body?.toString(Charsets.UTF_8) ?: "" }
+            // text/plain honors a charset parameter in the meta; every other
+            // text type (and text/gemini above) stays UTF-8 per spec.
+            val charset = if (mimeType.startsWith("text/plain")) {
+                charsetFromMeta(metaLower)
+            } else {
+                Charsets.UTF_8
+            }
+            withContext(Dispatchers.Default) { response.body?.toString(charset) ?: "" }
         } else {
             null
         }
@@ -1148,9 +1280,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             tab.rememberPageTitle(targetUrl, tab.title)
         }
         schedulePersistTabSession()
-        if (addToHistory) {
-            historyManager.record(finalUrl, tab.title)
-        }
+        recordGlobalHistoryOnFirstSuccess(tab, finalUrl, addToHistory, historyVisit)
     }
 
     private fun handleImageResponse(
@@ -1405,6 +1535,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         // pending identity so it can't linger or be submitted late. (Deferred
         // resumes already removed their own pending entry before calling.)
         pendingInputRequests.remove(tabId)
+        dialogManager.clearPendingInputPromptForTab(tabId)
 
         // Forward-snapshot lifecycle entry rule: a superseded load's pending
         // snapshot is dropped. The active (prompt-owned) snapshot is consumed
@@ -1424,7 +1555,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         loadingJobs[tabId]?.cancel()
         cancelEmbeddedMediaJobsForTab(tabId)
-        cleanupTempMediaFiles(currentTab)
+        // Capture (do NOT delete yet) the displayed page's temp media files.
+        // They are deleted only when this load commits a replacement display
+        // (remote success, error page, cache apply, local page), so a
+        // prompt/cert cancel restoring the displayed page keeps its files.
+        val replacedContentMediaPaths = tempMediaFilePaths(currentTab.content)
 
         // Register the job before execution; local and cached loads can finish synchronously.
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
@@ -1526,6 +1661,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             currentTab.capsuleIdentity
                         )
                         schedulePersistTabSession()
+                        deleteTempMediaFiles(replacedContentMediaPaths)
                     } else {
                         handleLoadError(currentTab, targetUrl, GeminiError(
                             statusCode = 0,
@@ -1533,6 +1669,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             isTemporary = false,
                             canRetry = false
                         ))
+                        deleteTempMediaFiles(replacedContentMediaPaths)
                     }
                     // Local outcomes never re-promote a snapshot (see
                     // ForwardStackSnapshot lifecycle).
@@ -1561,6 +1698,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             canRetry = mappedLocalError.canRetry
                         )
                     )
+                    deleteTempMediaFiles(replacedContentMediaPaths)
                 } finally {
                     if (loadingJobs[tabId] == coroutineContext[Job]) {
                         currentTab.isLoading = false
@@ -1578,6 +1716,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     try {
                         dismissSearchForPageReplacement(currentTab)
                         currentTab.applyCachedPage(targetUrl, cached)
+                        deleteTempMediaFiles(replacedContentMediaPaths)
+                        recordGlobalHistoryOnFirstSuccess(
+                            currentTab, targetUrl, addToHistory, historyVisit
+                        )
                     } finally {
                         if (loadingJobs[tabId] == coroutineContext[Job]) {
                             currentTab.isLoading = false
@@ -1618,6 +1760,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             sensitive = sensitiveUrl != null, historyVisit = historyVisit,
                             requestGeneration = requestGeneration
                         )
+                        deleteTempMediaFiles(replacedContentMediaPaths)
                     }
 
                     is FetchResult.InputRequired -> {
@@ -1661,6 +1804,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             canRetry = true,
                             certificateInterstitial = warning
                         ))
+                        deleteTempMediaFiles(replacedContentMediaPaths)
                     }
                     is FetchResult.CertificateRequired -> {
                         promotePendingForwardSnapshot(
@@ -1699,6 +1843,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         // (FetchResult.CertificateRequired above).
                         discardPendingForwardSnapshot(tabId, requestGeneration)
                         handleLoadError(currentTab, targetUrl, result.error)
+                        deleteTempMediaFiles(replacedContentMediaPaths)
                     }
                 }
             } catch (e: CancellationException) {
@@ -1725,6 +1870,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         canRetry = mappedError.canRetry
                     )
                 )
+                deleteTempMediaFiles(replacedContentMediaPaths)
                 if (sensitiveUrl == null) Log.e("BrowserViewModel", "Failed to load page: ${currentTab.url}", e)
             } finally {
                 // Only update state if this is still the active job for this tab
@@ -1836,7 +1982,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun reload() = loadPage(addToHistory = false, forceReload = true)
 
     fun goHome() {
-        activeTab?.updateUrl(settingsManager.getHomePage())
+        val homePage = settingsManager.getHomePage()
+        // A blank/whitespace configured home page must not become a search
+        // with an empty query; fall back to the built-in home page.
+        activeTab?.updateUrl(homePage.ifBlank { HOME_URL })
         loadPage(addToHistory = true)
     }
 
@@ -1863,13 +2012,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun openImageInNewTab(imageUrl: String) {
         dismissTabTransientState()
         tabManager.openImageInNewTab(imageUrl)
+        activeTab?.id?.let { dialogManager.promotePendingPromptForTab(it) }
         loadPage(addToHistory = true)
     }
 
     // Bookmark delegation
     fun toggleBookmark(view: View? = null, density: Density? = null) {
         val currentTab = activeTab ?: return
-        bookmarkManager.toggle(currentTab.url, currentTab.title, view, density)
+        // While a load is in flight, url/title still describe different
+        // pages (requested vs displayed); ignore the toggle instead of
+        // bookmarking that mismatched pair.
+        if (currentTab.isLoading) return
+        // Bookmark the DISPLAYED page pair consistently: displayed URL and
+        // the title belonging to it, not the requested tab.url with the
+        // previous page's title during a pending navigation.
+        val displayedUrl = currentTab.displayedUrl.ifBlank { currentTab.url }
+        val displayedTitle = currentTab.getPageTitle(displayedUrl) ?: currentTab.title
+        bookmarkManager.toggle(displayedUrl, displayedTitle, view, density)
     }
 
     fun removeBookmark(url: String) = bookmarkManager.remove(url)
@@ -2108,6 +2267,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val media = tab.content.firstOrNull {
             it is GeminiContent.EmbeddedMedia && it.id == itemId
         } as? GeminiContent.EmbeddedMedia ?: return
+        // Newer user load intent supersedes any in-flight download's pending
+        // auto-play; the completion below captures this generation.
+        playGeneration++
+        val enqueuePlayGeneration = playGeneration
         val loadingJobKey = embeddedMediaJobKey(tabId, itemId)
         cancelEmbeddedMediaLoadingJob(loadingJobKey)
         val resolvedUrl = resolveUrl(media.url, baseDisplayedUrl)
@@ -2167,7 +2330,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
 
-                loadEmbeddedMediaToFile(tab, itemId, baseDisplayedUrl, resolvedUrl, certAlias, cacheKey, media)
+                loadEmbeddedMediaToFile(
+                    tab, itemId, baseDisplayedUrl, resolvedUrl, certAlias, cacheKey, media,
+                    enqueuePlayGeneration
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2200,7 +2366,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         resolvedUrl: String,
         certAlias: String?,
         cacheKey: String,
-        media: GeminiContent.EmbeddedMedia
+        media: GeminiContent.EmbeddedMedia,
+        enqueuePlayGeneration: Long
     ) {
         var fileToDelete: File? = null
         try {
@@ -2299,8 +2466,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         }
                         if (updated) {
                             fileToDelete = null
-                            if (mediaType == "audio" || mediaType == "video") {
-                                playerManager.playFromFile(tempFile, resolvedMimeType, "${tab.id}:${itemId}")
+                            // Auto-play only when the originating tab is still
+                            // active AND no newer user play/load action has
+                            // happened since enqueue; otherwise the item stays
+                            // simply marked loaded (above) without playing.
+                            val mayAutoPlay = tab.id == activeTabId &&
+                                enqueuePlayGeneration == playGeneration
+                            if (mayAutoPlay && (mediaType == "audio" || mediaType == "video")) {
+                                val started = playerManager.playFromFile(
+                                    tempFile, resolvedMimeType, "${tab.id}:${itemId}"
+                                )
+                                currentPlaybackIsVideo = started && mediaType == "video"
                             }
                         }
                     }
@@ -2337,12 +2513,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         } as? GeminiContent.EmbeddedMedia ?: return
         if (media.state != GeminiContent.EmbeddedMediaState.LOADED) return
 
+        // A user play action supersedes any in-flight download's auto-play.
+        playGeneration++
         val filePath = media.dataFilePath
         if (filePath != null) {
-            playerManager.playFromFile(File(filePath), media.mimeType, "${tab.id}:${itemId}")
+            val started = playerManager.playFromFile(File(filePath), media.mimeType, "${tab.id}:${itemId}")
+            currentPlaybackIsVideo = started && media.mimeType.startsWith("video/")
         } else {
             val data = media.data?.bytes ?: return
             playerManager.play(data, media.mimeType, "${tab.id}:${itemId}")
+            currentPlaybackIsVideo = media.mimeType.startsWith("video/")
         }
     }
 
@@ -2353,7 +2533,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             it is GeminiContent.EmbeddedMedia && it.id == itemId
         } as? GeminiContent.EmbeddedMedia
         if (media != null && playerManager.currentMediaKey == "${tab.id}:${media.id}") {
-            playerManager.release()
+            releasePlayer()
         }
         media?.dataFilePath?.let { path ->
             File(path).delete()
@@ -2422,7 +2602,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (effectiveBaseUrl.isBlank()) {
                 return url
             }
-            URI(effectiveBaseUrl).resolve(url).toString()
+            GeminiUri.resolveReference(effectiveBaseUrl, url) ?: url
         } catch (_: Exception) {
             url
         }
@@ -2639,8 +2819,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         return onInvalidRedirect(mapped.statusCode, "Empty redirect target")
                     }
                     val currentUri = URI(currentUrl)
+                    val destinationString = GeminiUri.resolveReference(currentUrl, targetUrl)
+                    if (destinationString == null) {
+                        // Parser detail stays out of the user message.
+                        if (!sensitive) Log.w("BrowserViewModel", "Invalid redirect target")
+                        return onInvalidRedirect(mapped.statusCode, "Invalid redirect target")
+                    }
                     val destination = try {
-                        currentUri.resolve(URI(targetUrl))
+                        URI(destinationString)
                     } catch (e: URISyntaxException) {
                         // Parser detail stays out of the user message.
                         if (!sensitive) Log.w("BrowserViewModel", "Invalid redirect target", e)

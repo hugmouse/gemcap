@@ -30,6 +30,19 @@ class DialogManager(
 
     private var backoffCountdownJob: Job? = null
 
+    // Per-tab prompt ownership: at most one pending input prompt per tab
+    // (the latest one shown for that tab), kept alongside the single visible
+    // slot. A prompt completing in a background tab is stored here without
+    // replacing a foreground tab's visible prompt or its typed draft;
+    // [promotePendingPromptForTab] surfaces it when its tab becomes active.
+    // The stored object (and thus its promptId) is reused verbatim on
+    // promotion, so the dialog's promptId-keyed draft state survives a tab
+    // switch away and back.
+    private val pendingInputPrompts = mutableMapOf<String?, InputPromptState>()
+
+    /** Supplies the currently active tab id for prompt visibility decisions. */
+    var activeTabIdProvider: () -> String? = { null }
+
     fun getState(): DialogState = dialogState
 
     fun updateState(newState: DialogState) {
@@ -49,26 +62,70 @@ class DialogManager(
         historyCreatedNewEntry: Boolean = false,
         resumeAddToHistory: Boolean = true
     ) {
-        dialogState = dialogState.copy(
-            inputPrompt = InputPromptState(
-                promptText = promptText,
-                targetUrl = targetUrl,
-                isSensitive = isSensitive,
-                originTabId = originTabId,
-                requestGeneration = requestGeneration,
-                historyVisitId = historyVisitId,
-                historyCreatedNewEntry = historyCreatedNewEntry,
-                resumeAddToHistory = resumeAddToHistory,
-                // Fresh id per call: scopes the dialog's text state to this
-                // prompt instance only (see InputPromptState.promptId).
-                promptId = UUID.randomUUID().toString()
-            )
+        val state = InputPromptState(
+            promptText = promptText,
+            targetUrl = targetUrl,
+            isSensitive = isSensitive,
+            originTabId = originTabId,
+            requestGeneration = requestGeneration,
+            historyVisitId = historyVisitId,
+            historyCreatedNewEntry = historyCreatedNewEntry,
+            resumeAddToHistory = resumeAddToHistory,
+            // Fresh id per call: scopes the dialog's text state to this
+            // prompt instance only (see InputPromptState.promptId).
+            promptId = UUID.randomUUID().toString()
         )
+        // Always remember this as the originating tab's pending prompt; only
+        // surface it immediately when it belongs to the active tab (or is
+        // unbound), so a background tab's prompt never replaces the visible
+        // foreground prompt (and its in-progress draft).
+        pendingInputPrompts[originTabId] = state
+        if (originTabId == null || originTabId == activeTabIdProvider()) {
+            dialogState = dialogState.copy(inputPrompt = state)
+        }
     }
 
     fun getInputPrompt(): InputPromptState? = dialogState.inputPrompt
 
+    /**
+     * Surface [tabId]'s pending prompt (if any) in the visible slot, reusing
+     * the same [InputPromptState] object/promptId created by [showInputPrompt]
+     * so the dialog's draft state survives the switch. If the tab has no
+     * pending prompt, a visible prompt belonging to another tab is hidden
+     * (it stays pending for its own tab and reappears on return).
+     */
+    fun promotePendingPromptForTab(tabId: String) {
+        val pending = pendingInputPrompts[tabId]
+        if (pending != null) {
+            dialogState = dialogState.copy(inputPrompt = pending)
+            return
+        }
+        val visible = dialogState.inputPrompt
+        if (visible != null && visible.originTabId != null && visible.originTabId != tabId) {
+            dialogState = dialogState.copy(inputPrompt = null)
+        }
+    }
+
+    /**
+     * Drop [tabId]'s pending prompt without touching another tab's prompt;
+     * also clears the visible slot if it is showing that tab's prompt. Used
+     * when a tab closes or a newer load in the tab supersedes its prompt.
+     */
+    fun clearPendingInputPromptForTab(tabId: String) {
+        pendingInputPrompts.remove(tabId)
+        if (dialogState.inputPrompt?.originTabId == tabId) {
+            dialogState = dialogState.copy(inputPrompt = null)
+        }
+    }
+
     fun dismissInputPrompt() {
+        val current = dialogState.inputPrompt
+        if (current != null) {
+            // Clear this prompt's tab pending entry; the visible slot shows
+            // this prompt, so it is cleared too. A different tab's pending
+            // prompt is left intact for its own tab's activation.
+            pendingInputPrompts.remove(current.originTabId)
+        }
         dialogState = dialogState.copy(inputPrompt = null)
     }
 

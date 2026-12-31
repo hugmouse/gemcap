@@ -47,7 +47,11 @@ data class HistoryVisit(
     val id: String = UUID.randomUUID().toString(),
     var url: String,
     var scrollPosition: ScrollPosition = ScrollPosition(),
-    var title: String? = null
+    var title: String? = null,
+    // True once this visit's first successful display has been recorded in
+    // the global (cross-tab) history, so later displays of the same visit
+    // (refresh, Try Again reloads, cache re-applies) do not record again.
+    var recordedGlobally: Boolean = false
 )
 
 /** Result of [TabState.addToHistory]: the visit for the request, and whether it was newly appended. */
@@ -59,7 +63,8 @@ data class HistoryAddition(
 data class PersistedHistoryEntry(
     val url: String,
     val scrollPosition: ScrollPosition,
-    val title: String? = null
+    val title: String? = null,
+    val recordedGlobally: Boolean = false
 )
 
 data class PersistedHistoryWindow(
@@ -275,6 +280,11 @@ class TabState(
         history.getOrNull(historyIndex)?.id
     }
 
+    /** Live visit by id, or null if it was dropped/coalesced away. */
+    internal fun historyVisitById(visitId: String): HistoryVisit? = synchronized(history) {
+        history.firstOrNull { it.id == visitId }
+    }
+
     fun updateUrl(newUrl: String) {
         url = newUrl
     }
@@ -469,7 +479,8 @@ class TabState(
                     id = visit.id,
                     url = visit.url,
                     scrollPosition = visit.scrollPosition,
-                    title = visit.title
+                    title = visit.title,
+                    recordedGlobally = visit.recordedGlobally
                 )
             }
         }
@@ -499,7 +510,8 @@ class TabState(
                         id = visit.id,
                         url = visit.url,
                         scrollPosition = visit.scrollPosition,
-                        title = visit.title
+                        title = visit.title,
+                        recordedGlobally = visit.recordedGlobally
                     )
                 }
             )
@@ -577,7 +589,8 @@ class TabState(
                     PersistedHistoryEntry(
                         url = visit.url,
                         scrollPosition = visit.scrollPosition,
-                        title = visit.title ?: pageTitles[visit.url]
+                        title = visit.title ?: pageTitles[visit.url],
+                        recordedGlobally = visit.recordedGlobally
                     )
                 },
                 currentIndex = adjustedIndex

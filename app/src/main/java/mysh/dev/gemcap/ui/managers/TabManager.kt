@@ -69,7 +69,8 @@ class TabManager(
                                 firstVisibleItemIndex = entry.scrollIndex,
                                 firstVisibleItemScrollOffset = entry.scrollOffset
                             ),
-                            title = entry.title ?: historyTitles[entry.url]
+                            title = entry.title ?: historyTitles[entry.url],
+                            recordedGlobally = entry.recordedGlobally
                         )
                     },
                     index = safeIndex

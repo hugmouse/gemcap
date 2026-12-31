@@ -5,7 +5,7 @@ import androidx.core.content.edit
 import mysh.dev.gemcap.domain.GeminiConstants.HOME_URL
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URLEncoder
+import mysh.dev.gemcap.util.GeminiUri
 
 enum class ThemeMode {
     SYSTEM, LIGHT, DARK
@@ -23,7 +23,9 @@ enum class SearchEngine(val displayName: String, private val template: String) {
     KENNEDY("Kennedy", "gemini://kennedy.gemi.dev/search?%s"),
     TLGS("TLGS", "gemini://tlgs.one/search?%s");
     fun buildSearchUrl(query: String): String {
-        val encodedQuery = URLEncoder.encode(query, "UTF-8")
+        // GeminiUri encoding (space -> %20), not URLEncoder's form
+        // encoding (space -> '+', which a Gemini server reads literally).
+        val encodedQuery = GeminiUri.encodeUserInput(query)
         return template.format(encodedQuery)
     }
 }
@@ -40,7 +42,8 @@ data class TabHistoryEntrySession(
     val url: String,
     val scrollIndex: Int,
     val scrollOffset: Int,
-    val title: String? = null
+    val title: String? = null,
+    val recordedGlobally: Boolean = false
 )
 
 class SettingsRepository(context: Context) {
@@ -77,7 +80,8 @@ class SettingsRepository(context: Context) {
                                         scrollOffset = entryJson.optInt("scrollOffset", 0)
                                             .coerceAtLeast(0),
                                         title = (entryJson.opt("title") as? String)
-                                            ?.takeIf { it.isNotBlank() }
+                                            ?.takeIf { it.isNotBlank() },
+                                        recordedGlobally = entryJson.optBoolean("recordedGlobally", false)
                                     )
                                 )
                             }
@@ -120,6 +124,7 @@ class SettingsRepository(context: Context) {
                             put("scrollIndex", entry.scrollIndex.coerceAtLeast(0))
                             put("scrollOffset", entry.scrollOffset.coerceAtLeast(0))
                             entry.title?.takeIf { it.isNotBlank() }?.let { put("title", it) }
+                            put("recordedGlobally", entry.recordedGlobally)
                         }
                     )
                 }
@@ -144,7 +149,11 @@ class SettingsRepository(context: Context) {
     }
 
     var homePage: String
-        get() = prefs.getString(KEY_HOME_PAGE, HOME_URL) ?: HOME_URL
+        // Blank stored values (e.g. from restored prefs written before
+        // the settings screen guarded against saving blank) read back
+        // as the default instead of stranding Home on an empty URL.
+        get() = prefs.getString(KEY_HOME_PAGE, HOME_URL)
+            ?.takeIf { it.isNotBlank() } ?: HOME_URL
         set(value) {
             prefs.edit { putString(KEY_HOME_PAGE, value) }
         }
