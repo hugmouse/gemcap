@@ -120,9 +120,30 @@ class GeminiClient(
         require(maxResponseBodyBytes > 0) { "maxResponseBodyBytes must be > 0" }
     }
 
-    private fun createSslContext(certAlias: String?, trustManager: TrustManager): SSLContext {
+    private fun createSslContext(
+        certAlias: String?,
+        trustManager: TrustManager,
+        useBcJsse: Boolean = false
+    ): SSLContext {
         val keyManager = SelectiveKeyManager(identityStorage, certAlias)
-        return SSLContext.getInstance("TLS").apply {
+        // Platform Conscrypt is primary. BCJSSE is only a fallback for
+        // servers that abort the handshake because Android's default
+        // signature_algorithms omit Ed25519 (e.g. Ed25519-only certs):
+        // BC lets us add it explicitly. See isHelloRejectedFailure.
+        val context = if (useBcJsse) {
+            // Explicit bcprov crypto provider: the platform BC fork reports
+            // Ed25519 keys as "EdDSA", which BCJSSE's verifier rejects;
+            // bcprov 1.83 reports "Ed25519" as BCJSSE expects.
+            SSLContext.getInstance(
+                "TLS",
+                org.bouncycastle.jsse.provider.BouncyCastleJsseProvider(
+                    org.bouncycastle.jce.provider.BouncyCastleProvider()
+                )
+            )
+        } else {
+            SSLContext.getInstance("TLS")
+        }
+        return context.apply {
             init(
                 arrayOf<KeyManager>(keyManager),
                 arrayOf(trustManager),
@@ -245,12 +266,31 @@ class GeminiClient(
     ): GeminiFetchResult {
         var lastError: GeminiFetchResult.Error? = null
         var timeoutRetriesUsed = 0
+        var useBcJsse = false
         for (attempt in 1..MAX_SSL_RETRIES) {
             currentCoroutineContext().ensureActive()
-            val result = fetchInternal(url, certAlias, onProgress, outputFile, sensitive)
+            val result = fetchInternal(url, certAlias, onProgress, outputFile, sensitive, useBcJsse)
             val error = result as? GeminiFetchResult.Error ?: return result
             val exception = error.exception
             if (exception is CancellationException) throw exception
+
+            // Server aborted at the ClientHello (handshake_failure alert):
+            // the request never reached it, so retrying once via BCJSSE
+            // (whose signature_schemes can include Ed25519, which the
+            // platform stack doesn't offer) is safe for every request kind.
+            if (!useBcJsse && isHelloRejectedFailure(exception)) {
+                useBcJsse = true
+                lastError = error
+                if (!sensitive) {
+                    Log.w(
+                        TAG,
+                        "Server rejected ClientHello for $url; retrying via BouncyCastle JSSE: ${exception.message}"
+                    )
+                }
+                currentCoroutineContext().ensureActive()
+                delay(100L)
+                continue
+            }
 
             val sslException = exception as? SSLException
             // Transient-SSL retry (takes precedence if both match), but only
@@ -312,7 +352,8 @@ class GeminiClient(
         certAlias: String?,
         onProgress: ((bytesRead: Long) -> Unit)? = null,
         outputFile: File? = null,
-        sensitive: Boolean = false
+        sensitive: Boolean = false,
+        useBcJsse: Boolean = false
     ): GeminiFetchResult {
         // Normalize and validate URL per Gemini spec. URI-parser detail
         // (indexes, offending characters) stays in the log; the returned
@@ -351,7 +392,7 @@ class GeminiClient(
         var handshakeWarning: ServerCertificateWarning? = null
         return try {
             val trustManager = tofuTrustManager.forOrigin(host, port) { handshakeWarning = it }
-            val socketFactory = createSslContext(certAlias, trustManager).socketFactory
+            val socketFactory = createSslContext(certAlias, trustManager, useBcJsse).socketFactory
             phase = "opening socket"
             withCancellableSocket { rawSocket ->
                 Log.d(TAG, "Connecting to $host:$port...")
@@ -375,6 +416,21 @@ class GeminiClient(
                 // 10/11 Input Success never retains this socket for the next request.
                 sslSocket.use {
                     sslSocket.soTimeout = READ_TIMEOUT_MS
+
+                    // BCJSSE fallback only (see fetchWithRetry): make sure
+                    // Ed25519 is offered (Ed25519-only servers abort the
+                    // platform stack's ClientHello otherwise).
+                    if (useBcJsse) {
+                        (sslSocket as? org.bouncycastle.jsse.BCSSLSocket)?.let { bcSocket ->
+                            val params = bcSocket.parameters
+                            val existing = params.signatureSchemes?.toList().orEmpty()
+                            if (existing.none { it.equals("Ed25519", ignoreCase = true) }) {
+                                params.signatureSchemes =
+                                    (existing + "Ed25519").toTypedArray()
+                                bcSocket.setParameters(params)
+                            }
+                        }
+                    }
 
                     phase = "TLS handshake"
                     Log.d(TAG, "Starting TLS handshake for $host...")
@@ -619,6 +675,26 @@ class GeminiClient(
     }
 
     private fun isPreRequestPhase(phase: String): Boolean = phase in PRE_REQUEST_PHASES
+
+    /**
+     * True when the server aborted the handshake at ClientHello
+     * (handshake_failure alert), e.g. an Ed25519-only certificate the
+     * platform stack's default signature_algorithms don't cover. The
+     * request never reached the server, so one BCJSSE retry is safe.
+     */
+    private fun isHelloRejectedFailure(exception: Exception): Boolean {
+        var cause: Throwable? = exception
+        while (cause != null) {
+            val msg = cause.message?.uppercase() ?: ""
+            if (msg.contains("HANDSHAKE_FAILURE_ON_CLIENT_HELLO") ||
+                msg.contains("SSLV3_ALERT_HANDSHAKE_FAILURE")
+            ) {
+                return true
+            }
+            cause = cause.cause
+        }
+        return false
+    }
 
     /**
      * Type/message detection for the F5 one-retry budget: a timeout, whether
