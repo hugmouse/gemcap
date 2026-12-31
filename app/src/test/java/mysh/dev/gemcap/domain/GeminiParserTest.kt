@@ -185,4 +185,69 @@ class GeminiParserTest {
         assertNull(GeminiParser.detectMediaMimeType("https://example.com/pic.png"))
         assertNull(GeminiParser.detectMediaMimeType("gemini://example.com/movie.txt"))
     }
+
+    @Test
+    fun hostnameEndingInMediaExtensionIsNotMedia() {
+        assertNull(GeminiParser.detectMediaMimeType("gemini://example.mov"))
+        assertNull(GeminiParser.detectMediaMimeType("gemini://example.mov/"))
+        assertNull(GeminiParser.detectMediaMimeType("gemini://example.png"))
+
+        val mov = GeminiParser.parse("=> gemini://example.mov Watch", base)[0]
+        assertTrue(mov is GeminiContent.Link)
+
+        val pngLink = GeminiParser.parse(
+            "=> gemini://example.png Host root", base
+        )[0] as GeminiContent.Link
+        assertFalse(LinkFlag.IMAGE_EXT in pngLink.flags)
+    }
+
+    @Test
+    fun pathMediaExtensionIsMedia() {
+        assertEquals(
+            "image/png",
+            GeminiParser.detectMediaMimeType("gemini://example.com/pic.png")
+        )
+        assertEquals(
+            "image/png",
+            GeminiParser.detectMediaMimeType("photo.png")
+        )
+        assertEquals(
+            "image/png",
+            GeminiParser.detectMediaMimeType("../media/photo.png")
+        )
+        assertEquals(
+            "video/quicktime",
+            GeminiParser.detectMediaMimeType("gemini://example.com/clip.mov?x=1")
+        )
+    }
+
+    @Test
+    fun relativeMediaEmbeddedUrlIsResolvedAbsolute() {
+        val content = GeminiParser.parse("=> ../media/photo.png Picture", base)
+        val media = content[0] as GeminiContent.EmbeddedMedia
+        assertEquals("gemini://example.com/media/photo.png", media.url)
+        assertEquals("image/png", media.mimeType)
+    }
+
+    @Test
+    fun plainRelativeMediaEmbeddedUrlIsResolvedAbsolute() {
+        val content = GeminiParser.parse("=> photo.png Picture", base)
+        val media = content[0] as GeminiContent.EmbeddedMedia
+        assertEquals("gemini://example.com/dir/photo.png", media.url)
+        assertEquals("image/png", media.mimeType)
+    }
+
+    @Test
+    fun queryOnlyLinkResolvesRetainingBasePath() {
+        val content = GeminiParser.parse(
+            "=> ?page=2 Page 2",
+            "gemini://example.com/news/index.gmi?page=1"
+        )
+        val link = content[0] as GeminiContent.Link
+        assertEquals("?page=2", link.url)
+        assertEquals(
+            "gemini://example.com/news/index.gmi?page=2",
+            link.resolvedUrl
+        )
+    }
 }

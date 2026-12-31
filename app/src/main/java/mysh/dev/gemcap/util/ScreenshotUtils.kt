@@ -67,7 +67,9 @@ object ScreenshotUtils {
             }
             scaledBitmap.recycle()
 
-            file.absolutePath
+            // Store a portable relative path; load/delete resolve it
+            // against filesDir (see resolvePreviewFile).
+            "$BOOKMARK_PREVIEWS_DIR/${file.name}"
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save bookmark preview", e)
             null
@@ -106,14 +108,30 @@ object ScreenshotUtils {
     }
 
     /**
-     * Loads a bookmark preview from storage
+     * Resolves a stored preview path against [filesDir]. Relative values
+     * (the current format, "bookmark_previews/<file>") resolve directly.
+     * Legacy absolute values resolve to the same-named file under
+     * [filesDir] when that exists on this device (portable across
+     * reinstalls/restores where the old absolute prefix is stale);
+     * otherwise the stored absolute path is used as-is.
      */
-    fun loadBookmarkPreview(path: String?): ImageBitmap? {
+    private fun resolvePreviewFile(filesDir: File, storedPath: String): File {
+        val stored = File(storedPath)
+        if (!stored.isAbsolute) return File(filesDir, storedPath)
+        val portable = File(filesDir, "$BOOKMARK_PREVIEWS_DIR/${stored.name}")
+        return if (portable.exists()) portable else stored
+    }
+
+    /**
+     * Loads a bookmark preview from storage, resolving relative stored
+     * paths against this context's filesDir.
+     */
+    fun loadBookmarkPreview(context: Context, path: String?): ImageBitmap? {
         if (path == null) return null
         return try {
-            val file = File(path)
+            val file = resolvePreviewFile(context.filesDir, path)
             if (!file.exists()) return null
-            BitmapFactory.decodeFile(path)?.asImageBitmap()
+            BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load bookmark preview", e)
             null
@@ -121,7 +139,40 @@ object ScreenshotUtils {
     }
 
     /**
-     * Deletes a bookmark preview file
+     * Loads a bookmark preview from a stored path as-is. Kept for callers
+     * without a Context: legacy absolute paths still work, but relative
+     * paths resolve against the process working directory rather than
+     * filesDir — prefer the Context overload for those.
+     */
+    fun loadBookmarkPreview(path: String?): ImageBitmap? {
+        if (path == null) return null
+        return try {
+            val file = File(path)
+            if (!file.exists()) return null
+            BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to load bookmark preview", e)
+            null
+        }
+    }
+
+    /**
+     * Deletes a bookmark preview file, resolving relative stored paths
+     * against this context's filesDir.
+     */
+    fun deleteBookmarkPreview(context: Context, path: String?) {
+        if (path == null) return
+        try {
+            resolvePreviewFile(context.filesDir, path).delete()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to delete bookmark preview", e)
+        }
+    }
+
+    /**
+     * Deletes a bookmark preview file from a stored path as-is. Kept for
+     * callers without a Context; see [loadBookmarkPreview] for the
+     * relative-path caveat.
      */
     fun deleteBookmarkPreview(path: String?) {
         if (path == null) return

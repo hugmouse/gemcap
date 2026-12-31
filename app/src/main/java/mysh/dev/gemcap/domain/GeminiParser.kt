@@ -1,5 +1,6 @@
 package mysh.dev.gemcap.domain
 
+import mysh.dev.gemcap.util.GeminiUri
 import java.net.URI
 import java.text.BreakIterator
 import java.util.Locale
@@ -126,7 +127,7 @@ object GeminiParser {
                         if (mediaMimeType != null) {
                             GeminiContent.EmbeddedMedia(
                                 id = id,
-                                url = url,
+                                url = resolvedUrl ?: url,
                                 mimeType = mediaMimeType,
                                 linkText = iconResult.displayText,
                                 state = GeminiContent.EmbeddedMediaState.COLLAPSED
@@ -213,9 +214,40 @@ object GeminiParser {
         if (!isGeminiOrRelativeUrl(url, resolvedUrl)) {
             return null
         }
-        val pathWithoutQuery = (resolvedUrl ?: url).substringBefore("?").substringBefore("#")
-        val extension = pathWithoutQuery.substringAfterLast(".", "").lowercase()
+        val extension = fileExtension(resolvedUrl ?: url)
         return mediaExtensionToMime[extension]
+    }
+
+    /**
+     * Lowercase extension of the final path segment of [value], or "" when
+     * the final segment has no dot. The path comes from the parsed URI
+     * when possible (so a host like `gemini://example.mov`, whose path is
+     * empty, yields no extension) and falls back to manual stripping of
+     * query/fragment (and any scheme+authority) for unparseable strings.
+     * Relative references such as "photo.png" and "../media/photo.png"
+     * work through the same final-segment logic.
+     */
+    private fun fileExtension(value: String): String {
+        val path = try {
+            URI(value).rawPath ?: manualPath(value)
+        } catch (_: Exception) {
+            manualPath(value)
+        }
+        val segment = path.substringAfterLast('/')
+        if (!segment.contains('.')) return ""
+        return segment.substringAfterLast('.').lowercase(Locale.US)
+    }
+
+    private fun manualPath(value: String): String {
+        val cut = value.indexOfFirst { it == '?' || it == '#' }
+        val stripped = if (cut >= 0) value.substring(0, cut) else value
+        val schemeEnd = stripped.indexOf("://")
+        if (schemeEnd >= 0) {
+            val afterScheme = stripped.substring(schemeEnd + 3)
+            val slash = afterScheme.indexOf('/')
+            return if (slash >= 0) afterScheme.substring(slash) else ""
+        }
+        return stripped
     }
 
     private fun isGeminiOrRelativeUrl(url: String, resolvedUrl: String?): Boolean {
@@ -237,7 +269,10 @@ object GeminiParser {
                     null
                 }
             } else {
-                URI(baseUrl).resolve(url).toString()
+                GeminiUri.resolveReference(baseUrl, url)
+                    ?: if (url.contains("://") ||
+                        url.startsWith("about:", ignoreCase = true)
+                    ) url else null
             }
         } catch (_: Exception) {
             if (url.contains("://") || url.startsWith("about:", ignoreCase = true)) url else null
@@ -295,10 +330,7 @@ object GeminiParser {
         setOf("mp3", "wav", "ogg", "opus", "mid") // also midi will NOT work
 
     private fun extensionFlags(url: String, resolvedUrl: String?): Set<LinkFlag> {
-        val path =
-            (resolvedUrl ?: url).substringBefore("?").substringBefore("#").lowercase(Locale.US)
-        if (path.isBlank()) return emptySet()
-        val ext = path.substringAfterLast('.', "")
+        val ext = fileExtension(resolvedUrl ?: url)
         if (ext.isEmpty()) return emptySet()
 
         val flags = mutableSetOf<LinkFlag>()

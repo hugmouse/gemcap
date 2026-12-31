@@ -1,5 +1,6 @@
 package mysh.dev.gemcap.util
 
+import java.net.IDN
 import java.net.URI
 import java.nio.charset.StandardCharsets
 
@@ -62,7 +63,12 @@ object GeminiUri {
      * as invalid.
      */
     fun normalizeGeminiUrl(url: String): String {
-        val uri = URI(url)
+        var uri = URI(url)
+        // URI.host is null for non-ASCII authorities; punycode the host and
+        // rebuild so the existing validations below run on the ASCII URI.
+        if (uri.host == null && uri.rawAuthority != null) {
+            uri = withPunycodeHost(uri)
+        }
         require("gemini".equals(uri.scheme, ignoreCase = true) && uri.host != null) {
             "Expected a Gemini URL with a hostname"
         }
@@ -80,6 +86,79 @@ object GeminiUri {
         }).toASCIIString()
     }
 
+    /**
+     * Rebuilds [uri] with a punycode (IDNA ASCII) host when its authority
+     * could not be parsed into a host (non-ASCII authorities). Userinfo,
+     * port, path, query and fragment are preserved raw; bracketed IP
+     * literals are left alone (the caller then rejects them if still
+     * hostless). [IDN.toASCII] throws IllegalArgumentException for invalid
+     * labels, which propagates as an invalid-URL failure.
+     */
+    private fun withPunycodeHost(uri: URI): URI {
+        val authority = uri.rawAuthority ?: return uri
+        val atIndex = authority.lastIndexOf('@')
+        val userInfoPrefix = if (atIndex >= 0) authority.substring(0, atIndex + 1) else ""
+        val hostPort = if (atIndex >= 0) authority.substring(atIndex + 1) else authority
+        if (hostPort.isEmpty() || hostPort.startsWith("[")) return uri
+        val colonIndex = hostPort.indexOf(':')
+        val hostPart = if (colonIndex >= 0) hostPort.substring(0, colonIndex) else hostPort
+        val portSuffix = if (colonIndex >= 0) hostPort.substring(colonIndex) else ""
+        if (hostPart.isEmpty()) return uri
+        val asciiHost = IDN.toASCII(hostPart)
+        if (asciiHost == hostPart) return uri
+        return URI(buildString {
+            append(uri.scheme ?: "gemini").append("://")
+            append(userInfoPrefix).append(asciiHost).append(portSuffix)
+            uri.rawPath?.let { append(it) }
+            uri.rawQuery?.let { append('?').append(it) }
+            uri.rawFragment?.let { append('#').append(it) }
+        })
+    }
+
+    /**
+     * Resolves [reference] against [baseUrl], returning null on any parse
+     * failure. Unlike [URI.resolve], query-only references ("?page=2", a
+     * bare "?", "?q#frag") retain the full base path per RFC 3986 §5.4.1
+     * instead of dropping the last segment, and empty/fragment-only
+     * references retain the base path and query (dropping only the base
+     * fragment). Everything else delegates to [URI.resolve]. Raw base
+     * components are reused so percent-escapes survive verbatim; wire
+     * normalization drops fragments later.
+     */
+    fun resolveReference(baseUrl: String, reference: String): String? = try {
+        val base = URI(baseUrl)
+        when {
+            reference.isEmpty() -> {
+                val result = baseUrl.substringBefore('#')
+                URI(result).toString()
+            }
+
+            reference.startsWith("#") -> {
+                val result = baseUrl.substringBefore('#') + reference
+                URI(result).toString()
+            }
+
+            reference.startsWith("?") -> {
+                val result = if (base.scheme != null && base.rawAuthority != null) {
+                    buildString {
+                        append(base.scheme).append("://").append(base.rawAuthority)
+                        append(base.rawPath?.ifEmpty { "/" } ?: "/")
+                        append(reference)
+                    }
+                } else {
+                    // No authority to reconstruct (e.g. opaque base): strip
+                    // the base fragment first, then its query, verbatim.
+                    baseUrl.substringBefore('#').substringBefore('?') + reference
+                }
+                URI(result).toString()
+            }
+
+            else -> base.resolve(reference).toString()
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     /** [normalizeGeminiUrl] for UI code that must fail closed: null on any normalization failure. */
     fun normalizedWireUrl(url: String): String? =
         runCatching { normalizeGeminiUrl(url) }.getOrNull()
@@ -95,6 +174,9 @@ object GeminiUri {
         val fragment = uri.rawFragment?.let { "#$it" }.orEmpty()
         return "$baseUrl?$encodedInput$fragment"
     }
+
+    /** Public wrapper around the query encoder used by [buildInputUrl]. */
+    fun encodeUserInput(value: String): String = encodeQueryComponent(value)
 
     private fun encodeQueryComponent(value: String): String {
         val bytes = value.toByteArray(StandardCharsets.UTF_8)

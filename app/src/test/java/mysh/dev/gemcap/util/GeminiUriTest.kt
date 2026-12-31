@@ -140,6 +140,160 @@ class GeminiUriTest {
         )
     }
 
+    // --- resolveReference ---------------------------------------------------
+
+    @Test
+    fun resolveReferenceQueryOnlyRetainsBasePath() {
+        // RFC 3986 §5.4.1: URI.resolve would drop index.gmi here.
+        assertEquals(
+            "gemini://example.com/news/index.gmi?page=2",
+            GeminiUri.resolveReference(
+                "gemini://example.com/news/index.gmi?page=1", "?page=2"
+            )
+        )
+    }
+
+    @Test
+    fun resolveReferenceBareQuestionMarkRetainsBasePath() {
+        assertEquals(
+            "gemini://example.com/news/index.gmi?",
+            GeminiUri.resolveReference(
+                "gemini://example.com/news/index.gmi?page=1", "?"
+            )
+        )
+    }
+
+    @Test
+    fun resolveReferenceQueryWithFragmentRetainsBasePath() {
+        assertEquals(
+            "gemini://example.com/news/index.gmi?q=1#frag",
+            GeminiUri.resolveReference(
+                "gemini://example.com/news/index.gmi?page=1#old", "?q=1#frag"
+            )
+        )
+    }
+
+    @Test
+    fun resolveReferenceFragmentOnlyRetainsPathAndQuery() {
+        assertEquals(
+            "gemini://example.com/news/index.gmi?page=1#section",
+            GeminiUri.resolveReference(
+                "gemini://example.com/news/index.gmi?page=1#old", "#section"
+            )
+        )
+    }
+
+    @Test
+    fun resolveReferenceEmptyKeepsBaseWithoutFragment() {
+        assertEquals(
+            "gemini://example.com/news/index.gmi?page=1",
+            GeminiUri.resolveReference(
+                "gemini://example.com/news/index.gmi?page=1#old", ""
+            )
+        )
+    }
+
+    @Test
+    fun resolveReferenceQueryOnlyWithEmptyBasePathUsesSlash() {
+        assertEquals(
+            "gemini://example.com/?page=2",
+            GeminiUri.resolveReference("gemini://example.com", "?page=2")
+        )
+    }
+
+    @Test
+    fun resolveReferencePreservesPercentEscapes() {
+        assertEquals(
+            "gemini://example.com/a%20b/index.gmi?q=%C3%A9",
+            GeminiUri.resolveReference(
+                "gemini://example.com/a%20b/index.gmi", "?q=%C3%A9"
+            )
+        )
+    }
+
+    @Test
+    fun resolveReferenceNormalRelativeAndAbsoluteUnchanged() {
+        val base = "gemini://example.com/news/index.gmi?page=1"
+        assertEquals(
+            "gemini://example.com/news/other.gmi",
+            GeminiUri.resolveReference(base, "other.gmi")
+        )
+        assertEquals(
+            "gemini://example.com/up.gmi",
+            GeminiUri.resolveReference(base, "../up.gmi")
+        )
+        assertEquals(
+            "gemini://example.com/abs.gmi",
+            GeminiUri.resolveReference(base, "/abs.gmi")
+        )
+        assertEquals(
+            "gemini://other.example.net/x.gmi",
+            GeminiUri.resolveReference(base, "gemini://other.example.net/x.gmi")
+        )
+        assertEquals(
+            "https://example.com/x",
+            GeminiUri.resolveReference(base, "https://example.com/x")
+        )
+    }
+
+    @Test
+    fun resolveReferenceReturnsNullOnParseFailure() {
+        assertNull(GeminiUri.resolveReference("gemini://exa mple.com/", "?x=1"))
+        assertNull(
+            GeminiUri.resolveReference("gemini://example.com/", "https://exa mple.com/")
+        )
+        assertNull(
+            GeminiUri.resolveReference("gemini://example.com/p", "?bad query")
+        )
+    }
+
+    @Test
+    fun encodeUserInputMatchesBuildInputUrlEncoding() {
+        assertEquals("hello%20world", GeminiUri.encodeUserInput("hello world"))
+        assertEquals("caf%C3%A9", GeminiUri.encodeUserInput("café"))
+        assertEquals("a+b%20c", GeminiUri.encodeUserInput("a+b c"))
+    }
+
+    // --- IDN hostnames ------------------------------------------------------
+
+    @Test
+    fun normalizePunycodesUnicodeHostname() {
+        assertEquals(
+            "gemini://xn--bcher-kva.example/",
+            GeminiUri.normalizeGeminiUrl("gemini://bücher.example")
+        )
+    }
+
+    @Test
+    fun normalizeLeavesPunycodeHostnameUnchanged() {
+        assertEquals(
+            "gemini://xn--bcher-kva.example/",
+            GeminiUri.normalizeGeminiUrl("gemini://xn--bcher-kva.example/")
+        )
+    }
+
+    @Test
+    fun normalizePreservesPortPathQueryWithUnicodeHostname() {
+        assertEquals(
+            "gemini://xn--bcher-kva.example:1965/path?x=1",
+            GeminiUri.normalizeGeminiUrl("gemini://bücher.example:1965/path?x=1")
+        )
+        assertEquals(
+            "gemini://xn--bcher-kva.example/p",
+            GeminiUri.normalizedWireUrl("gemini://bücher.example/p#frag")
+        )
+    }
+
+    @Test
+    fun normalizeRejectsUnicodeHostnameWithUserinfo() {
+        assertNormalizeThrows("gemini://user@bücher.example/")
+    }
+
+    @Test
+    fun normalizeRejectsInvalidUnicodeHostname() {
+        assertNormalizeThrows("gemini://bücher..example/")
+    }
+
     // --- sameOrigin ---------------------------------------------------------
 
     @Test
