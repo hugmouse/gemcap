@@ -20,8 +20,18 @@ fun NavigationButtons(
     onForward: () -> Unit,
     onRefresh: () -> Unit,
     onHome: () -> Unit,
-    isCompactMode: Boolean
+    isCompactMode: Boolean,
+    // Trailing with a default so existing callers compile unchanged.
+    // Compact mode only: while the address field is focused, ControlBar
+    // hides these buttons (Home / conditional Forward) so the field
+    // gets the width -- at 320-360dp focused editing otherwise has
+    // ~0dp of text width. Forward stays reachable via the overflow
+    // menu, which already has a Forward item. Non-compact widths are
+    // unaffected either way.
+    hideAffordances: Boolean = false
 ) {
+    if (hideAffordances && isCompactMode) return
+
     IconButton(onClick = onHome, modifier = Modifier.size(48.dp)) {
         Icon(Icons.Default.Home, contentDescription = "Home")
     }

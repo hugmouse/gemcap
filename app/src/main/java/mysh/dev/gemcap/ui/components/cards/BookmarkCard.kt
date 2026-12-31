@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import mysh.dev.gemcap.domain.Bookmark
@@ -39,8 +40,9 @@ fun BookmarkCard(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val previewBitmap = remember(bookmark.previewPath) {
-        ScreenshotUtils.loadBookmarkPreview(bookmark.previewPath)
+        ScreenshotUtils.loadBookmarkPreview(context, bookmark.previewPath)
     }
 
     Card(
@@ -60,12 +62,15 @@ fun BookmarkCard(
                     .fillMaxSize()
                     .padding(12.dp)
             ) {
-                // Title
+                // Title/URL reserve the delete button's 48dp top-end
+                // area so ellipsized text never underlaps the icon
+                // (the button itself keeps its full 48dp touch target).
                 Text(
                     text = bookmark.title,
                     style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 48.dp)
                 )
 
                 Spacer(modifier = Modifier.height(4.dp))
@@ -76,7 +81,8 @@ fun BookmarkCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 48.dp)
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))

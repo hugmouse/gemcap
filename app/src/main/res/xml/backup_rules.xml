@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Pre-API 31 backup rules (fullBackupContent). API 31+ uses
-    data_extraction_rules.xml instead; keep the two files in sync.
+    Legacy backup rules for devices below API 31, referenced via
+    android:fullBackupContent. On API 31 and above this file is ignored
+    and data_extraction_rules.xml applies instead; keep the two files
+    in sync (both exclude identities/).
 
     Everything is backed up by default EXCEPT the encrypted identity files
     in filesDir/identities/ (see EncryptedIdentityStorage). Those files are
@@ -10,7 +12,6 @@
     be decrypted on the new device. Excluding them fails cleanly instead:
     metadata for identities whose files are missing is pruned on load.
     History, bookmarks and settings are fine to restore.
-    Note: This file is ignored for devices older than API 31
     See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>

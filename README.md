@@ -37,7 +37,7 @@ On foldables and tablets:
 ### Prerequisites
 
 - Android Studio 2025.2.3 (so you have the same bugs as me)
-- Android SDK API Level 30+ (android 10+)
+- Android SDK API Level 36 (compileSdk 36 to build; the app's minSdk is 29, i.e. Android 10+)
 
 ### Building the Project
 

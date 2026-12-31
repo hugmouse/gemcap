@@ -77,6 +77,13 @@ class SearchManager {
         // Every occurrence, in document order. Advancing by the query
         // length (non-overlapping) matches HighlightUtils, which
         // highlights/counts the same occurrences at render time.
+        // The searchable string per block covers everything visibly
+        // rendered for that block: a Preformatted block's alt caption
+        // (shown above its text, hence alt + "\n" + text, with offsets
+        // into that concatenated string) in addition to its text, and
+        // an EmbeddedMedia block's linkText (its visible media-card
+        // label). Highlighting inside those cards is not rendered --
+        // occurrences there still count and scroll to the block.
         val occurrenceList = mutableListOf<SearchOccurrence>()
         safeContent.forEachIndexed { index, item ->
             val text = when (item) {
@@ -85,7 +92,10 @@ class SearchManager {
                 is GeminiContent.Link -> item.text
                 is GeminiContent.ListItem -> item.text
                 is GeminiContent.Quote -> item.text
-                is GeminiContent.Preformatted -> item.text
+                is GeminiContent.Preformatted ->
+                    if (item.alt.isNotEmpty()) item.alt + "\n" + item.text
+                    else item.text
+                is GeminiContent.EmbeddedMedia -> item.linkText
                 else -> null
             } ?: return@forEachIndexed
             var fromIndex = 0

@@ -262,9 +262,11 @@ fun InputPromptDialog(
             rememberSubmittedByteLength(promptState.targetUrl, inputText)
         val isOverLimit = submittedByteLength != null &&
             submittedByteLength > GeminiUri.MAX_URI_BYTES
-        // Fail closed: unnormalizable URLs cannot be submitted.
-        val canSubmit = inputText.isNotBlank() &&
-            submittedByteLength != null && !isOverLimit
+        // Fail closed: unnormalizable URLs cannot be submitted. Unlike
+        // the sensitive branch above, a deliberate blank submission is
+        // allowed here (some servers prompt for an empty response) --
+        // only the URL-length/normalizability guards disable Submit.
+        val canSubmit = submittedByteLength != null && !isOverLimit
         val submitInput: () -> Unit = {
             if (canSubmit) onSubmit(textFieldState.text.toString())
         }

@@ -14,7 +14,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -47,6 +51,13 @@ fun ControlBar(
     onCaptureActiveTabPreview: () -> Unit = {}
 ) {
     val borderColor = MaterialTheme.colorScheme.surfaceVariant
+    // True while the address field is focused (reported by AddressBar).
+    // In compact mode the nav buttons are hidden then (see
+    // NavigationButtons.hideAffordances) so the focused field gets
+    // their width; unfocusing restores them. Not saveable: the field
+    // itself does not restore focus across recreation, and its
+    // onFocusChanged fires on attach, re-syncing this to false.
+    var addressFocused by remember { mutableStateOf(false) }
 
     Row(
         modifier = modifier
@@ -85,7 +96,8 @@ fun ControlBar(
                 onForward = callbacks::onForward,
                 onRefresh = callbacks::onRefresh,
                 onHome = callbacks::onHome,
-                isCompactMode = toolbarState.isCompactMode
+                isCompactMode = toolbarState.isCompactMode,
+                hideAffordances = addressFocused
             )
 
             // Address drafts belong to the tab being edited until explicit navigation.
@@ -102,7 +114,8 @@ fun ControlBar(
                     onSuggestionClick = { callbacks.onSuggestionClick(it) },
                     onSuggestionsDismiss = { callbacks.onSuggestionsDismiss() },
                     modifier = Modifier.weight(1f),
-                    focusRequest = addressFocusRequest
+                    focusRequest = addressFocusRequest,
+                    onFocusChanged = { addressFocused = it }
                 )
             }
 

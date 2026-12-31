@@ -90,6 +90,9 @@ fun TabCard(
                         icon = tab.capsuleIdentity?.icon,
                         color = capsuleStyle?.chromeAccentColor ?: titleColor
                     )
+                    // End padding reserves the close button's 48dp
+                    // top-end area: ellipsized text never underlaps
+                    // the icon (its touch target stays 48dp).
                     Text(
                         text = tab.title.ifEmpty { "New Tab" },
                         style = MaterialTheme.typography.labelLarge,
@@ -97,18 +100,20 @@ fun TabCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
+                            .padding(end = 48.dp)
                     )
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                // URL preview
+                // URL preview (same reserved end area as the title)
                 Text(
                     text = tab.url.removePrefix("gemini://"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 48.dp)
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))

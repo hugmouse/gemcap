@@ -15,8 +15,8 @@ android {
         applicationId = "mysh.dev.gemcap"
         minSdk = 29
         targetSdk = 36
-        versionCode = 13
-        versionName = "12.1"
+        versionCode = 14
+        versionName = "13.0"
     }
 
     // Release signing is programmatic: if a git-ignored

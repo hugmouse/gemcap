@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -20,11 +21,14 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -719,47 +723,63 @@ private fun ErrorDisplay(
     modifier: Modifier = Modifier
 ) {
     logRecomposition { ">>> ErrorDisplay" }
-    Column(
-        modifier = modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally
+    // Scrollable when the content is taller than the window (landscape /
+    // large font scales) so Try Again / Edit address stay reachable
+    // instead of clipping off-screen. heightIn(min = maxHeight) keeps
+    // the centered appearance when the content fits: the viewport-tall
+    // column centers its children; when the content is taller the
+    // column grows to the content height, so Arrangement.Center has no
+    // leftover to distribute and clips nothing at either end.
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize().padding(16.dp)
     ) {
-        Icon(
-            imageVector = if (error.isTemporary) Icons.Default.Info else Icons.Default.Close,
-            contentDescription = null,
-            tint = if (error.isTemporary) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = error.title,
-            style = MaterialTheme.typography.headlineSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center
-        )
-        if (error.statusCode != 0) {
-            Text(
-                text = "Status ${error.statusCode}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = maxHeight),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = if (error.isTemporary) Icons.Default.Info else Icons.Default.Close,
+                contentDescription = null,
+                tint = if (error.isTemporary) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error
             )
-        }
-        if (error.message.isNotBlank()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = error.message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-        }
-        Spacer(modifier = Modifier.height(16.dp))
-        if (error.canRetry) {
-            Button(onClick = onRetry) {
-                Text("Try Again")
-            }
             Spacer(modifier = Modifier.height(8.dp))
-        }
-        OutlinedButton(onClick = onEditAddress) {
-            Text("Edit address")
+            Text(
+                text = error.title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center
+            )
+            if (error.statusCode != 0) {
+                Text(
+                    text = "Status ${error.statusCode}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+            if (error.message.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = error.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            if (error.canRetry) {
+                Button(onClick = onRetry) {
+                    Text("Try Again")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+            OutlinedButton(onClick = onEditAddress) {
+                Text("Edit address")
+            }
         }
     }
 }

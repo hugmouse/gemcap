@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import mysh.dev.gemcap.data.FontSize
 import mysh.dev.gemcap.data.SearchEngine
 import mysh.dev.gemcap.data.ThemeMode
+import mysh.dev.gemcap.domain.GeminiConstants.HOME_URL
 
 @Composable
 fun SettingsScreen(
@@ -73,6 +74,16 @@ fun SettingsScreen(
     BackHandler(onBack = onDismiss)
 
     var homePageInput by rememberSaveable(homePage) { mutableStateOf(homePage) }
+
+    // Blank/whitespace-only input resets to the default home page
+    // instead of saving an empty homepage (which would strand the
+    // Home button on a blank URL). Used by both Save and the field's
+    // Done action so neither path can save blank.
+    val saveHomePage: () -> Unit = {
+        val value = homePageInput.takeIf { it.isNotBlank() } ?: HOME_URL
+        homePageInput = value
+        onHomePageChange(value)
+    }
 
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -242,7 +253,7 @@ fun SettingsScreen(
                                 imeAction = ImeAction.Done
                             ),
                             keyboardActions = KeyboardActions(
-                                onDone = { onHomePageChange(homePageInput) }
+                                onDone = { saveHomePage() }
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -262,7 +273,7 @@ fun SettingsScreen(
                             Text("Use Current Page")
                         }
                         Button(
-                            onClick = { onHomePageChange(homePageInput) },
+                            onClick = saveHomePage,
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Save")

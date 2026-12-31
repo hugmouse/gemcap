@@ -98,7 +98,12 @@ fun AddressBar(
     modifier: Modifier = Modifier,
     // External "edit address" requests (e.g. from the error page): each
     // increment requests focus and selects the current text for editing.
-    focusRequest: Int = 0
+    focusRequest: Int = 0,
+    // Trailing with a default so existing callers compile unchanged.
+    // Invoked from the field's onFocusChanged handler below; ControlBar
+    // uses it to hide the compact-mode nav buttons while editing so
+    // the field gets their width.
+    onFocusChanged: (Boolean) -> Unit = {}
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -269,6 +274,7 @@ fun AddressBar(
                 .focusRequester(focusRequester)
                 .onFocusChanged { focusState ->
                     isFocused = focusState.isFocused
+                    onFocusChanged(focusState.isFocused)
                     if (!focusState.isFocused) {
                         onSuggestionsDismiss()
                     }

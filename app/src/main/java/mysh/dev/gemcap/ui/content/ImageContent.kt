@@ -13,12 +13,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import coil.request.ImageRequest
 import mysh.dev.gemcap.domain.GeminiContent
 import mysh.dev.gemcap.util.ImageUtils
@@ -30,6 +33,7 @@ fun ImageContent(
     onOpenImageInNewTab: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showMenu by remember { mutableStateOf(false) }
     val reducedMotion = rememberReducedMotion()
 
@@ -78,7 +82,11 @@ fun ImageContent(
                     onClick = {
                         showMenu = false
                         val filename = item.url.substringAfterLast("/").ifEmpty { "image" }
-                        ImageUtils.downloadImage(context, item.data.bytes, item.mimeType, filename)
+                        val bytes = item.data.bytes
+                        val mimeType = item.mimeType
+                        scope.launch(Dispatchers.IO) {
+                            ImageUtils.downloadImage(context, bytes, mimeType, filename)
+                        }
                     }
                 )
             }

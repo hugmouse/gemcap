@@ -11,6 +11,7 @@ import org.json.JSONObject
 
 class BrowserRepository(context: Context) {
 
+    private val appContext = context.applicationContext
     private val bookmarksPrefs =
         context.getSharedPreferences("browser_bookmarks", Context.MODE_PRIVATE)
     private val historyPrefs = context.getSharedPreferences("browser_history", Context.MODE_PRIVATE)
@@ -54,7 +55,7 @@ class BrowserRepository(context: Context) {
     fun removeBookmark(url: String) {
         val bookmarks = getBookmarks().toMutableList()
         bookmarks.find { it.url == url }?.previewPath?.let { path ->
-            ScreenshotUtils.deleteBookmarkPreview(path)
+            ScreenshotUtils.deleteBookmarkPreview(appContext, path)
         }
         bookmarks.removeAll { it.url == url }
         saveBookmarks(bookmarks)

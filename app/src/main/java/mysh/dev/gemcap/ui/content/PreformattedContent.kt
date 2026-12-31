@@ -1,8 +1,10 @@
 package mysh.dev.gemcap.ui.content
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Text
@@ -36,6 +38,9 @@ fun PreformattedContent(
                     color = styles.preformattedAltColor
                 )
             }
+            // Long preformatted lines must not wrap (that destroys code /
+            // ASCII-art layout): scroll horizontally instead. The alt
+            // caption above stays a separate, normally wrapping Text.
             Text(
                 text = highlight(
                     item.text,
@@ -46,7 +51,9 @@ fun PreformattedContent(
                     )
                 ),
                 style = styles.monoStyle,
-                color = styles.preformattedTextColor
+                color = styles.preformattedTextColor,
+                softWrap = false,
+                modifier = Modifier.horizontalScroll(rememberScrollState())
             )
         }
     }
